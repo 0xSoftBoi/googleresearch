@@ -355,7 +355,8 @@ def create_app(
                 raise HTTPException(
                     status_code=400,
                     detail=f"Model {entry.name!r} does not accept covariates; "
-                    "pick a TimesFM-3 checkpoint.",
+                    "pick one whose GET /v1/models entry has supports_covariates "
+                    "(a TimesFM-3 checkpoint or Chronos-2).",
                 )
             if req.timestamps is not None and len(req.timestamps) != context:
                 raise HTTPException(
@@ -414,18 +415,27 @@ def create_app(
         with _timed("backtest") as timer:
             names = req.models or registry.names()
             for m in list(names) + [req.reference]:
-                if m not in registry:
+                if m not in registry and _nocov_base(registry, m) is None:
                     raise HTTPException(status_code=404, detail=f"Unknown model {m!r}.")
             if req.reference not in names:
                 names = list(names) + [req.reference]
-            if len(req.series) > max_series:
+            n_series = len(req.series) + len(req.past_covariates) + len(req.future_covariates)
+            if n_series > max_series:
                 raise HTTPException(status_code=413, detail=f"At most {max_series} series.")
             series = [_to_array(s) for s in req.series]
-            charge(key, len(series) * req.windows * req.horizon * len(set(names)), response)
+            runs = len(set(names))
+            if req.ablate_covariates and (req.past_covariates or req.future_covariates):
+                # each covariate-capable model is also run once without them
+                runs += sum(1 for m in set(names) if m in registry
+                            and registry.get(m).supports_covariates)
+            charge(key, len(series) * req.windows * req.horizon * runs, response)
             try:
                 report = await run_in_threadpool(
                     run_backtest, registry, series, req.context, req.horizon,
                     names, req.reference, req.windows, req.metric, req.overlap,
+                    [_to_array(c) for c in req.past_covariates],
+                    [_to_array(c) for c in req.future_covariates],
+                    req.ablate_covariates,
                 )
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
@@ -518,6 +528,17 @@ def create_app(
 # -- pure helpers (also used by the CLI) ------------------------------------
 
 
+NOCOV_SUFFIX = "-nocov"
+
+
+def _nocov_base(registry: ModelRegistry, name: str) -> str | None:
+    """``"x-nocov"`` -> ``"x"`` when ``x`` is registered and ``x-nocov`` is not."""
+    if name in registry or not name.endswith(NOCOV_SUFFIX):
+        return None
+    base = name[: -len(NOCOV_SUFFIX)]
+    return base if base in registry else None
+
+
 def run_backtest(
     registry: ModelRegistry,
     series: list[np.ndarray],
@@ -528,13 +549,50 @@ def run_backtest(
     windows: int,
     metric: str = "mae",
     overlap: bool = False,
+    past_covariates: list[np.ndarray] = (),
+    future_covariates: list[np.ndarray] = (),
+    ablate_covariates: bool = False,
 ) -> dict:
-    """Walk-forward comparison; returns the ``BacktestResponse`` fields."""
+    """Walk-forward comparison; returns the ``BacktestResponse`` fields.
+
+    ``past_covariates`` / ``future_covariates`` are full-length series aligned
+    step for step with every target in ``series``. At each origin ``s`` a
+    covariate-capable model sees ``past[s : s + context]`` and
+    ``future[s : s + context + horizon]`` -- the realized future values, which
+    is only legitimate for covariates genuinely known in advance (calendar,
+    published day-ahead forecasts, planned promotions). Models without
+    covariate support are scored univariately on the same windows. With
+    ``ablate_covariates``, every covariate-capable model also gets a
+    ``<name>-nocov`` row: the same model on the same windows, without the
+    covariates, so the covariates' contribution is a paired comparison.
+    """
     models = list(models)
     if reference not in models:
         models.append(reference)
+    past_covariates = [np.asarray(c, dtype=np.float64) for c in past_covariates]
+    future_covariates = [np.asarray(c, dtype=np.float64) for c in future_covariates]
+    has_cov = bool(past_covariates or future_covariates)
+    if has_cov:
+        n_steps = {len(c) for c in past_covariates + future_covariates}
+        n_steps |= {len(x) for x in series}
+        if len(n_steps) != 1:
+            raise ValueError(
+                "With covariates, every target and covariate must have the same "
+                f"number of steps; got lengths {sorted(n_steps)}."
+            )
+    # display name -> (registry name, pass covariates?)
+    runs: dict[str, tuple[str, bool]] = {}
+    for m in models:
+        base = _nocov_base(registry, m)
+        if base is not None:  # explicit "<model>-nocov", e.g. as the reference
+            runs[m] = (base, False)
+            continue
+        uses = has_cov and registry.get(m).supports_covariates
+        runs[m] = (m, uses)
+        if uses and ablate_covariates:
+            runs[f"{m}{NOCOV_SUFFIX}"] = (m, False)
     span = context + horizon
-    losses: dict[str, list[float]] = {m: [] for m in models}
+    losses: dict[str, list[float]] = {m: [] for m in runs}
     groups: list[int] = []
     n_windows = 0
     for g, x in enumerate(series):
@@ -556,12 +614,18 @@ def run_backtest(
             truth = x[s + context : s + span]
             if not np.isfinite(truth).any() or np.isfinite(ctx).sum() < 2:
                 continue
-            for m in models:
-                pred = registry.get(m).forecast([ctx], horizon).point[0]
+            past = [c[s : s + context] for c in past_covariates]
+            future = [c[s : s + span] for c in future_covariates]
+            for name, (m, uses) in runs.items():
+                entry = registry.get(m)
+                if uses:
+                    pred = entry.forecast([ctx], horizon, past, future).point[0]
+                else:
+                    pred = entry.forecast([ctx], horizon).point[0]
                 err = pred - truth
                 err = err[np.isfinite(err)]
                 loss = float(np.mean(err ** 2) if metric == "mse" else np.mean(np.abs(err)))
-                losses[m].append(loss)
+                losses[name].append(loss)
             groups.append(g)
     if not groups:
         raise ValueError("No scorable windows (all-NaN targets?).")
@@ -570,12 +634,14 @@ def run_backtest(
                   resamples=1000)
     scores = []
     ref_loss = float(arrays[reference].mean())
-    for m in models:
+    for m in runs:
+        used = runs[m][1]
         if m == reference:
             scores.append(dict(
                 model=m, mean_loss=ref_loss, ratio=1.0, ci_low=None, ci_high=None,
                 p_value=None, p_adjusted=None, win_rate=0.0, n=len(arrays[m]),
                 n_effective=float(len(arrays[m])), verdict="reference",
+                used_covariates=used,
             ))
             continue
         c = cmp[m]
@@ -584,6 +650,7 @@ def run_backtest(
             ci_high=_finite(c.ci_high), p_value=_finite(c.p_value),
             p_adjusted=_finite(c.p_adjusted) if c.p_adjusted is not None else None,
             win_rate=c.win_rate, n=c.n, n_effective=c.n_effective, verdict=c.verdict,
+            used_covariates=used,
         ))
     scores.sort(key=lambda s: s["ratio"])
     return dict(

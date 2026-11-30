@@ -165,7 +165,18 @@ class ForecastClient:
         windows: int = 20,
         metric: str = "mae",
         overlap: bool = False,
+        past_covariates: Sequence = (),
+        future_covariates: Sequence = (),
+        ablate_covariates: bool = False,
     ) -> dict:
+        """Walk-forward comparison on ``series``.
+
+        ``past_covariates`` / ``future_covariates`` are full-length series,
+        step-aligned with every entry of ``series``; covariate-capable models
+        (TimesFM-3, Chronos-2) receive them per window, the rest are scored
+        univariately. ``ablate_covariates`` adds a ``<model>-nocov`` row for
+        each covariate-capable model.
+        """
         payload = {
             "series": [_series(s) for s in series],
             "context": int(context),
@@ -176,6 +187,12 @@ class ForecastClient:
             "metric": metric,
             "overlap": overlap,
         }
+        if len(past_covariates) or len(future_covariates) or ablate_covariates:
+            payload.update(
+                past_covariates=[_series(s) for s in past_covariates],
+                future_covariates=[_series(s) for s in future_covariates],
+                ablate_covariates=ablate_covariates,
+            )
         return self._request("POST", "/v1/backtest", payload)
 
     def volatility(

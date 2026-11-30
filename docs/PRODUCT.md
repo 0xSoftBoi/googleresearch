@@ -113,13 +113,13 @@ timesfm3 backtest data.csv --context 256 --horizon 24 --windows 20
 ```
 
 ```
-timesfm3/serving/static/sample.csv: 7 series, 20 non-overlapping windows/series, context 256, horizon 24, MAE ratio vs last-value (< 1 is better)
-model               mean mae   ratio            95% CI  p (Holm)   win    n (eff)  verdict
-starter-small          2.183   0.881    [0.751, 1.008]     0.085   78%  140 (  33)  no difference
-ewma                   2.309   0.931    [0.854, 0.982]     0.000   65%  140 (  23)  better
-ar4                    2.432   0.981    [0.864, 1.073]     1.000   61%  140 (  56)  no difference
-last-value             2.479   1.000                 -         -     -  140 ( 140)  reference
-drift                  2.488   1.004    [0.993, 1.015]     1.000   51%  140 ( 140)  no difference
+timesfm3/serving/static/sample.csv: 7 target series, 20 non-overlapping windows/series, context 256, horizon 24, MAE ratio vs last-value (< 1 is better)
+model                   mean mae   ratio            95% CI  p (Holm)   win    n (eff)  verdict
+starter-small              2.183   0.881    [0.751, 1.008]     0.085   78%  140 (  33)  no difference
+ewma                       2.309   0.931    [0.854, 0.982]     0.000   65%  140 (  23)  better
+ar4                        2.432   0.981    [0.864, 1.073]     1.000   61%  140 (  56)  no difference
+last-value                 2.479   1.000                 -         -     -  140 ( 140)  reference
+drift                      2.488   1.004    [0.993, 1.015]     1.000   51%  140 ( 140)  no difference
 ```
 
 Every model is scored on the same non-overlapping windows; the ratio is its
@@ -157,7 +157,8 @@ All `/v1` endpoints accept and return JSON. When API keys are configured
 - `targets` — one or more series of equal length; `null` is a missing value.
 - `past_covariates` — same length as targets; their future is unknown.
 - `future_covariates` — length `context + horizon`; known ahead (calendar,
-  promotions, weather forecasts). Only TimesFM-3 checkpoints accept covariates.
+  promotions, weather forecasts). Only TimesFM-3 checkpoints and Chronos-2
+  (through the adapter below) accept covariates.
 - `timestamps` / `freq` — optional; when given, the response carries future
   timestamps (`freq` is inferred from the timestamps if omitted).
 
@@ -187,7 +188,25 @@ model), `404` unknown model, `413` request over the configured limits,
 
 Returns one `ModelScore` per model: `mean_loss`, `ratio`, `ci_low`,
 `ci_high`, `p_value`, `p_adjusted`, `win_rate`, `n`, `n_effective`,
-`verdict` (`better` / `worse` / `no difference` / `reference`).
+`verdict` (`better` / `worse` / `no difference` / `reference`),
+`used_covariates`.
+
+Covariates (optional): `past_covariates` and `future_covariates` are lists
+of full-length series, step-aligned with every entry of `series`. At each
+window a covariate-capable model (a TimesFM-3 checkpoint, Chronos-2) gets the
+past covariates over the context and the future covariates over context +
+horizon -- their *realized* values, so only pass features that are genuinely
+known before the forecast origin (calendar, published day-ahead forecasts,
+planned promotions). Every other model is scored univariately on the same
+windows. `"ablate_covariates": true` adds a `<model>-nocov` row (the same
+model without covariates) for each covariate-capable model, and
+`<model>-nocov` is accepted as a `models` entry or as the `reference`, so
+"do the covariates help?" is a paired test. The CLI equivalent:
+
+```bash
+timesfm3 backtest sales.csv --targets sales --future-covariates promo,holiday \
+  --context 256 -H 24 --models starter-small --ablate-covariates
+```
 
 ### `POST /v1/volatility`
 
@@ -292,12 +311,15 @@ TIMESFM3_CHRONOS_MODELS=amazon/chronos-bolt-tiny timesfm3 serve
 TIMESFM3_CHECKPOINTS=demand-v1=my-packed.pt TIMESFM3_CHRONOS_MODELS=amazon/chronos-bolt-small timesfm3 serve
 ```
 
-`GET /v1/models` reports it with `"kind": "chronos"` and
-`"supports_covariates": false` -- the adapter forecasts each target
-univariately and raises on covariates rather than silently ignoring them
-(Chronos-2 itself accepts covariates; wiring them through is not done yet).
+`GET /v1/models` reports it with `"kind": "chronos"`. Chronos-2
+(`amazon/chronos-2`) reports `"supports_covariates": true`: past and
+known-future covariates are passed through with this API's semantics (each
+target is one Chronos-2 task conditioned on every covariate; a known-future
+covariate is split at the forecast origin into Chronos-2's past and future
+segments). Chronos and Chronos-Bolt have no covariate input, report `false`,
+and the adapter raises on covariates rather than silently ignoring them.
 Writing an adapter for another vendor's model is the same shape of work --
-`ChronosAdapter` is under 60 lines. Toto, Kronos and Granite adapters do
+`ChronosAdapter` is about 100 lines including the covariate mapping. Toto, Kronos and Granite adapters do
 not exist yet.
 
 **Measure before you choose -- including against us.** On the model card's

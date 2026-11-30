@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased — Chronos-2 covariates
+
+- `ChronosAdapter` passes covariates through when the wrapped pipeline is a
+  `Chronos2Pipeline`. Each target becomes one Chronos-2 task conditioned on
+  every covariate in the request; a known-future covariate's context segment
+  goes into Chronos-2's `past_covariates` and its horizon segment into
+  `future_covariates`, past-only covariates into `past_covariates` only.
+  Lengths are validated exactly as `TimesFM3Forecaster.forecast` does.
+  Chronos and Chronos-Bolt still raise on covariates. `add_chronos` (and so
+  `TIMESFM3_CHRONOS_MODELS`) reports `supports_covariates=True` only for
+  Chronos-2, so `/v1/forecast` now accepts covariates for it.
+- Covariate backtests: `timesfm3 backtest --targets/--past-covariates/
+  --future-covariates/--ablate-covariates`, the same fields on
+  `/v1/backtest` and `ForecastClient.backtest`. Covariate-capable models get
+  the per-window covariates, the rest are scored univariately on the same
+  windows; `--ablate-covariates` adds `<model>-nocov` rows, and
+  `<model>-nocov` works as `--reference`. Scores carry `used_covariates`.
+- `scripts/epf_covariate_panel.py` writes the EPF day-ahead electricity
+  panels (price + published load / generation forecasts) as backtest CSVs.
+
 ## 0.9.1 — stop the model research, launch the benchmark
 
 - **Look-ahead fix (ledger §17).** `realized_variance` floored zero-return

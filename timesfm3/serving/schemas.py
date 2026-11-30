@@ -70,6 +70,20 @@ class BacktestRequest(BaseModel):
         default=False,
         description="Allow overlapping windows (more origins, less independence).",
     )
+    past_covariates: list[Series] = Field(
+        default_factory=list,
+        description="History-only features, step-aligned with (and as long as) every series.",
+    )
+    future_covariates: list[Series] = Field(
+        default_factory=list,
+        description="Known-ahead features, step-aligned with every series; each window "
+        "sees their realized values over context + horizon.",
+    )
+    ablate_covariates: bool = Field(
+        default=False,
+        description="Also score each covariate-capable model without covariates "
+        "(reported as '<model>-nocov').",
+    )
 
 
 class ModelScore(BaseModel):
@@ -84,6 +98,7 @@ class ModelScore(BaseModel):
     n: int
     n_effective: float
     verdict: str
+    used_covariates: bool = False
 
 
 class BacktestResponse(BaseModel):
