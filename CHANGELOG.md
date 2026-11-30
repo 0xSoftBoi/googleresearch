@@ -19,6 +19,10 @@
   `<model>-nocov` works as `--reference`. Scores carry `used_covariates`.
 - `scripts/epf_covariate_panel.py` writes the EPF day-ahead electricity
   panels (price + published load / generation forecasts) as backtest CSVs.
+- Measured (ledger §18, EPF DE/NP/BE/PJM, 364 origins each, horizon 24):
+  covariates cut Chronos-2's MAE by 12–40% and the starter's by 4–9%, all
+  significant; Chronos-2 with covariates is at 0.44–0.64× the starter's MAE,
+  and Chronos-2 without covariates still beats the starter with them.
 
 ## 0.9.1 — stop the model research, launch the benchmark
 

@@ -3,7 +3,8 @@
 *Audit date: 2026-09-04 for sections 1–8, from a fresh clone in a clean
 4-vCPU CPU-only container (torch 2.14.0+cpu, Python 3.11). Sections 9–16
 were measured on 2026-11-21 (torch 2.15.0, Python 3.13) and section 17 on
-2026-11-27 (torch 2.15.0+cpu, Python 3.11); each names its own commands. Every measured number in
+2026-11-27 (torch 2.15.0+cpu, Python 3.11); section 18 on 2026-11-30
+(torch 2.15.0+cpu, Python 3.13); each names its own commands. Every measured number in
 `README.md`, `docs/PRODUCT.md`, `docs/HEDGE_FUND_APPLICATIONS.md` and
 `docs/BUSINESS.md` was re-run from the commands below, and every external
 citation was re-fetched and read. Verdicts:*
@@ -159,6 +160,7 @@ Container: 4 vCPU, CPU only, Python 3.13, torch 2.15.0, chronos-forecasting
 ```bash
 TIMESFM3_CHRONOS_MODELS="chronos-bolt-tiny=amazon/chronos-bolt-tiny,chronos-bolt-small=amazon/chronos-bolt-small,chronos-2=amazon/chronos-2" \
   timesfm3 backtest timesfm3/serving/static/sample.csv --context 256 --horizon 24 --windows 20
+python scripts/epf_covariate_panel.py                     # §18: EPF panels, then the §18 loop
 ```
 
 | model | params | mean MAE | ratio vs last-value [95% CI] | p (Holm) | win | verdict |
@@ -630,12 +632,130 @@ to the corrected ones.
 
 ---
 
+## 18. Chronos-2 with covariates (measured 2026-11-30)
+
+Container: 4 vCPU, CPU only, Python 3.13.18, torch 2.15.0+cpu,
+chronos-forecasting 2.3.2, transformers 5.24.1; `amazon/chronos-2`
+(119,477,664 parameters) from the Hugging Face Hub.
+
+**What changed.** `ChronosAdapter` used to raise on covariates for every
+Chronos family. It now passes them through when the pipeline is a
+`Chronos2Pipeline` (`add_chronos` reports `supports_covariates=True` for
+Chronos-2 only; Bolt and the original Chronos still raise). Each target is
+one Chronos-2 task conditioned on all covariates. A known-future covariate
+`f` (length context + horizon, as in `TimesFM3Forecaster.forecast`) is split
+at the forecast origin: `f[:C]` into Chronos-2's `past_covariates`, `f[C:]`
+into `future_covariates`, both under one key. A past-only covariate goes into
+`past_covariates` only. This mapping comes from the installed
+`chronos/chronos2/pipeline.py` docstring (future keys must be a subset of
+past keys, past values have the target's history length, future values have
+`prediction_length`).
+
+**Alignment checks.**
+- `tests/test_adapters.py::test_chronos2_adapter_maps_covariates_onto_pipeline_inputs`
+  (offline, stub named `Chronos2Pipeline`) asserts the exact arrays the
+  pipeline receives: keys, lengths, and the split point, value by value.
+- `tests/test_backtest_covariates.py::test_backtest_aligns_covariate_windows`
+  gives the backtest a covariate oracle on a target fully determined by a
+  known-ahead flag. With covariates its loss is exactly 0.0, which it would
+  not be if any window were off by a step.
+- `tests/test_adapters.py::test_chronos2_real_weights_use_aligned_future_covariates`
+  (real weights; skips without the package or network) uses 6 series. Each
+  is a daily sine plus 6 × a random promo flag (p = 0.2) plus noise, context
+  192, horizon 24. MAE with the true future flag is **0.535**; without
+  covariates 2.182; with a wrong horizon flag (independent draw, same
+  context) 2.185. The test asserts with < 0.5 × each.
+  A one-step-late copy of the flag gave 1.150 on this seed but only 0.500
+  vs 0.448 on another. Chronos-2 learns a lead/lag relation in context, so
+  a one-step shift is not a usable null. The test does not use one.
+
+**Panel.** EPF day-ahead electricity prices (Lago et al. 2021, via
+`autogluon/fev_datasets` `epf_*`): hourly price plus two exogenous series
+that are *day-ahead forecasts published before the auction*. That makes
+them genuinely known in advance for a 24-hour horizon starting at midnight.
+The series are load and PV + wind for DE, grid load and wind for NP, system
+load and generation for BE, and system and COMED zonal load for PJM.
+Their correlation with price is 0.61 / −0.39 for DE, 0.33 / −0.14 for NP,
+0.39 / 0.35 for BE and 0.51 / 0.46 for PJM. FR is omitted because it shares
+both covariates with BE in this benchmark. Each market has 52,416 hours,
+and windows are the last 364 days (364 non-overlapping origins at midnight).
+Forecast origins run 2017-01-02 → 2017-12-31 for DE, 2017-12-26 →
+2018-12-24 for NP and PJM, and 2016-01-03 → 2016-12-31 for BE.
+
+```bash
+pip install -e ".[serve,test,chronos]"
+python scripts/epf_covariate_panel.py                 # data/epf/{de,np,be,pjm}.csv
+export TIMESFM3_CHRONOS_MODELS="chronos-2=amazon/chronos-2"
+C="--targets price --future-covariates load_fc,gen_fc --context 512 -H 24 --windows 364"
+for m in de np be pjm; do
+  timesfm3 backtest data/epf/$m.csv $C --models chronos-2,starter-small,ewma --ablate-covariates
+  timesfm3 backtest data/epf/$m.csv $C --models chronos-2 --reference chronos-2-nocov
+  timesfm3 backtest data/epf/$m.csv $C --models chronos-2,chronos-2-nocov --reference starter-small
+  timesfm3 backtest data/epf/$m.csv $C --models starter-small --reference starter-small-nocov
+done
+```
+
+`*` = given the covariates; `-nocov` = the same model on the same windows
+without them. Mean MAE (EUR/MWh; USD/MWh for PJM), 364 windows per market:
+
+| market | chronos-2* | chronos-2-nocov | starter-small* | starter-small-nocov | last-value |
+|---|---|---|---|---|---|
+| DE | **4.015** | 6.638 | 9.113 | 9.523 | 10.79 |
+| NP | **2.045** | 2.420 | 3.763 | 3.930 | 4.604 |
+| BE | **4.882** | 5.557 | 8.655 | 9.027 | 10.25 |
+| PJM | **3.658** | 4.133 | 5.700 | 6.283 | 8.479 |
+
+Paired tests: MAE ratio [95% CI], HAC Diebold–Mariano, Holm. Every row has
+p < 0.001 except where shown:
+
+| market | chronos-2* vs chronos-2-nocov | starter* vs starter-nocov | chronos-2* vs starter* | chronos-2-nocov vs starter* |
+|---|---|---|---|---|
+| DE | 0.605 [0.570, 0.640], win 83% | 0.957 [0.926, 0.991], p 0.012 | 0.441 [0.414, 0.468] | 0.728 [0.683, 0.778] |
+| NP | 0.845 [0.791, 0.900], win 61% | 0.957 [0.928, 0.986], p 0.011 | 0.544 [0.504, 0.586] | 0.643 [0.591, 0.694] |
+| BE | 0.879 [0.844, 0.916], win 67% | 0.959 [0.933, 0.987], p 0.011 | 0.564 [0.527, 0.606] | 0.642 [0.602, 0.687] |
+| PJM | 0.885 [0.845, 0.925], win 66% | 0.907 [0.888, 0.926] | 0.642 [0.605, 0.677] | 0.725 [0.683, 0.765] |
+
+Read plainly:
+- **Covariates help Chronos-2 in all four markets.** The gain is 12–40% MAE,
+  all significant, and largest in DE, where load and renewables drive prices
+  most.
+- They also help the starter, significantly, but by only 4–9%. Its gain is
+  smaller than Chronos-2's in every market.
+- **The starter loses this comparison outright.** Chronos-2 with covariates
+  has 44–64% of the starter's MAE (with covariates). Even Chronos-2
+  *without* covariates beats the starter *with* them, at 0.64–0.73.
+- The covariate pathway works for both models, as the paired gains show.
+  What separates them is the base model.
+- EWMA equals last-value in DE, NP and PJM: on hourly prices the in-context
+  one-step fit picks α = 1, which is its documented behaviour. In BE it is
+  0.989, p 0.084.
+
+**Leakage caveat (authors' claim, not independently verifiable).** The
+Chronos-2 technical report (arXiv 2510.15821) has these tasks in fev-bench
+(Table 10: EPF-BE/DE/FR/NP/PJM, H = 24, 2 known covariates). §5.1 says
+"None of these datasets or tasks were seen by Chronos-2 during training",
+and the training-data table (Table 6) lists no electricity-price dataset.
+The starter never saw EPF (`timesfm3/assets/README.md`). The report also
+uses EPF-DE as its covariate showcase (Figure 6), so this is a panel the
+model's authors chose to highlight. Read it as "Chronos-2's covariate input
+works through this adapter and is worth 12–40% here", not as a neutral
+benchmark draw.
+
+Wall time: about 80–120 s per market for the five-model run with ablation.
+The whole table above took about 20 min.
+
+Unchanged by this work: the §9 ETTh2 backtest (no covariates) re-ran to the
+same figures (starter-small 2.183 / 0.881 [0.751, 1.008]). The CLI only
+changed its header ("7 target series") and column width.
+
+---
+
 ## How to re-run this audit
 
 ```bash
 pip install -e ".[serve,test,polymarket,examples]"
 bash data/download.sh                                   # ETT + exchange (≈25 MB)
-python -m pytest -q                                     # 131 passed, 3 skipped (+8 after `cd cloudflare && npm install`)
+python -m pytest -q                                     # 173 passed, 4 skipped on 2026-11-30 with the chronos extra and network (+ Node tests after `cd cloudflare && npm install`)
 timesfm3 backtest timesfm3/serving/static/sample.csv --context 256 --horizon 24 --windows 20
 timesfm3 finetune timesfm3/serving/static/sample.csv --out ft.pt --steps 200 --periods 24,168
 python examples/hedge_fund/trend_following.py           # downloads FRED (≈4 MB)
@@ -652,4 +772,5 @@ python examples/hedge_fund/train_vol_model_v2.py finetune --base data/vol/ft6.pt
 python examples/hedge_fund/train_vol_model_v2.py test --candidate data/vol/v2b.pt  # §16 (≈60 min)
 TIMESFM3_CHRONOS_MODELS="chronos-bolt-tiny=amazon/chronos-bolt-tiny,chronos-bolt-small=amazon/chronos-bolt-small,chronos-2=amazon/chronos-2" \
   timesfm3 backtest timesfm3/serving/static/sample.csv --context 256 --horizon 24 --windows 20
+python scripts/epf_covariate_panel.py                     # §18: EPF panels, then the §18 loop
 ```

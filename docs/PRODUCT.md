@@ -333,6 +333,16 @@ ETTh2 panel (same command as the table above, plus
 | chronos-2 (119.5 M, univariate) | 1.770 | 0.811 [0.763, 0.872] | better |
 | starter-small (5.2 M) | 2.183 | 1.000 | reference |
 
+**With covariates the gap widens.** On the EPF day-ahead electricity-price
+panels (DE, NP, BE, PJM; published load and generation forecasts as
+known-future covariates; 364 daily origins per market, horizon 24), the
+covariates improve Chronos-2 by 12–40% MAE and the starter by only 4–9%
+(all significant). Chronos-2 with covariates reaches 44–64% of the starter's
+MAE, and Chronos-2 *without* covariates still beats the starter *with* them
+([`docs/VERIFICATION.md`](VERIFICATION.md) §18, which also notes that EPF is
+in Chronos-2's published evaluation set). Reproduce on your own known-ahead
+features with `timesfm3 backtest ... --future-covariates COLS --ablate-covariates`.
+
 If that holds on your data, serve Chronos -- that is what the backtest is
 for. ETTh2 is held out for the original Chronos models, but whether it was
 in Chronos-Bolt's or Chronos-2's training data is not documented, so read
