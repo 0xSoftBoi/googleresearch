@@ -756,6 +756,11 @@ changed its header ("7 target series") and column width.
 data. This section and the code are committed before the run; the commit that adds
 the result must come after it.
 
+**Update, 2026-12-25, still before the run.** `starter-small` and a new model
+have since been scored on NORD, SUD and SICI for another question (§22, in a
+separate pull request). Chronos-2 has not been scored on this data, and nothing
+in the protocol below changed.
+
 **Why.** §18 measured the gain on EPF, which is in fev-bench, the benchmark
 Chronos-2's authors report, and EPF-DE is their covariate showcase. §18 says
 not to read it as a neutral draw. This repeats the measurement on a panel that
