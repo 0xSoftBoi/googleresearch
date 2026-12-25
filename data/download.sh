@@ -20,41 +20,41 @@ case "${1:-}" in
 esac
 cd "$(dirname "$0")"
 mkdir -p raw
-for f in ETTh1 ETTh2 ETTm1 ETTm2; do
-  [ -f "raw/$f.csv" ] || curl -sL -o "raw/$f.csv" \
-    "https://raw.githubusercontent.com/zhouhaoyi/ETDataset/main/ETT-small/$f.csv" &
-done
-if [ ! -f raw/exchange_rate.txt ]; then
-  curl -sL -o raw/exchange_rate.txt.gz \
-    "https://raw.githubusercontent.com/laiguokun/multivariate-time-series-data/master/exchange_rate/exchange_rate.txt.gz" &
-fi
-wait
-[ -f raw/exchange_rate.txt.gz ] && gunzip -f raw/exchange_rate.txt.gz
-ls -la raw
 
-[ "$large" = 1 ] || exit 0
-
-# Unpacks to a temporary name first, so an interrupted or failed download
-# never leaves a file that a later run would take for a complete one.
-fetch_large() {
-  local out="raw/$(basename "$1").txt"
+# fetch URL NAME: saves URL as raw/NAME, unpacking .gz. Everything goes to a
+# temporary name first and HTTP errors count as failures, so a failed or
+# interrupted download never leaves a file that a later run would take for a
+# complete one.
+fetch() {
+  local url="$1" out="raw/$2"
   [ -f "$out" ] && return 0
-  if curl -fsSL --retry 3 -o "$out.gz.part" \
-      "https://raw.githubusercontent.com/laiguokun/multivariate-time-series-data/master/$1.txt.gz" \
-    && gunzip -c "$out.gz.part" > "$out.part" && mv "$out.part" "$out"; then
-    rm -f "$out.gz.part"
+  if curl -fsSL --retry 3 -o "$out.download" "$url" && {
+      case "$url" in
+        *.gz) gunzip -c "$out.download" > "$out.part" ;;
+        *) mv "$out.download" "$out.part" ;;
+      esac
+    } && mv "$out.part" "$out"; then
+    rm -f "$out.download"
   else
-    rm -f "$out.gz.part" "$out.part"
-    echo "download failed: $1" >&2
+    rm -f "$out.download" "$out.part"
+    echo "download failed: $2" >&2
     return 1
   fi
 }
 
+ett="https://raw.githubusercontent.com/zhouhaoyi/ETDataset/main/ETT-small"
+lstnet="https://raw.githubusercontent.com/laiguokun/multivariate-time-series-data/master"
 pids=()
-for f in electricity/electricity traffic/traffic solar-energy/solar_AL; do
-  fetch_large "$f" &
-  pids+=($!)
+for f in ETTh1 ETTh2 ETTm1 ETTm2; do
+  fetch "$ett/$f.csv" "$f.csv" & pids+=($!)
 done
+fetch "$lstnet/exchange_rate/exchange_rate.txt.gz" exchange_rate.txt & pids+=($!)
+if [ "$large" = 1 ]; then
+  for f in electricity/electricity traffic/traffic solar-energy/solar_AL; do
+    fetch "$lstnet/$f.txt.gz" "$(basename "$f").txt" & pids+=($!)
+  done
+fi
+
 failed=0
 for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
 ls -la raw
