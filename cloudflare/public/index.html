@@ -113,7 +113,7 @@
 <section id="volatility"><div class="wrap">
   <div class="kicker">Volatility, measured</div>
   <h2>A 1994 formula still beats foundation models at volatility</h2>
-  <p class="lead">Five-day variance forecasts, 2020–2026 FRED daily data, QLIKE loss, every model calibrated on 2015–2019. Used off the shelf, foundation models lose to RiskMetrics. Our fine-tuned model ties RiskMetrics and HAR, but the pre-registered gate required beating everything, so it did not ship. The self-hosted service's <code>/v1/volatility</code> serves the models that held up: RiskMetrics and HAR. (This free edge deployment does not serve volatility.)</p>
+  <p class="lead">Five-day variance forecasts, 2020–2026 FRED daily data, QLIKE loss, every model calibrated on 2015–2019. Used off the shelf, foundation models lose to RiskMetrics. Our fine-tuned model ties RiskMetrics and HAR, but the pre-registered gate required beating everything, so it did not ship. <code>/v1/volatility</code> serves the models that held up: RiskMetrics and HAR, with vol-targeted weights. This free edge deployment answers it too, with a JavaScript port that the test suite checks against the self-hosted service's numbers.</p>
   <div class="card" style="margin-top:20px;overflow-x:auto"><table>
     <tr><th>model</th><th>QLIKE vs RiskMetrics</th><th>on 11 never-seen assets</th></tr>
     <tr><td><b>RiskMetrics</b> EWMA λ=0.94 (1994)</td><td class="ref">1.00×</td><td class="ref">1.00×</td></tr>

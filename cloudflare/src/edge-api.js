@@ -94,7 +94,23 @@ async function edgeApiInner(c, { version }) {
     }
     return json({ model: name, context, block, threshold, series: out, latency_ms: Date.now() - t0 });
   }
-  if (path === "/v1/volatility") return json({ detail: "Volatility forecasting runs in the self-hosted service (docker compose up)." }, 501);
+  if (path === "/v1/volatility") {
+    // Same validation as the Python VolatilityRequest + handler: 422 for schema errors, 400 for unusable data.
+    if (!body || typeof body !== "object" || Array.isArray(body)) return json({ detail: "Body must be a JSON object." }, 422);
+    const horizon = int(body.horizon === undefined ? 5 : body.horizon, 1, 252, "horizon");
+    const volTarget = bounded(body.vol_target === undefined ? 0.1 : body.vol_target, 2.0, "vol_target");
+    const maxLeverage = bounded(body.max_leverage === undefined ? 3.0 : body.max_leverage, 20.0, "max_leverage");
+    const returns = body.returns == null ? null : numberList(body.returns, "returns");
+    const prices = body.prices == null ? null : numberList(body.prices, "prices");
+    if (prices && prices.some((p) => !(p > 0))) return json({ detail: "prices must be positive" }, 422);
+    if (!returns && !prices) return json({ detail: "Provide returns or prices." }, 400);
+    let r = returns || prices.slice(1).map((p, i) => Math.log(p) - Math.log(prices[i]));
+    r = r.filter(Number.isFinite);
+    if (r.length < 60) return json({ detail: "Need at least 60 daily returns (ideally 500+)." }, 400);
+    const res = json({ ...F.varianceReport(r, horizon, volTarget, maxLeverage), latency_ms: Date.now() - t0 });
+    res.headers.set("x-usage-points", String(horizon));
+    return res;
+  }
   return json({ detail: "Not found." }, 404);
 }
 
@@ -121,6 +137,21 @@ function seriesList(list, field, min) {
 function int(v, lo, hi, name) {
   const n = Number(v);
   if (!Number.isInteger(n) || n < lo || n > hi) throw new HttpError(422, `${name} must be an integer in [${lo}, ${hi}].`);
+  return n;
+}
+
+/** A list of JSON numbers (numeric strings coerced, as pydantic does); null and non-numbers are a 422. */
+function numberList(list, name) {
+  if (!Array.isArray(list)) throw new HttpError(422, `${name} must be a list of numbers.`);
+  const out = list.map((v) => (v === null || typeof v === "boolean" || (typeof v === "string" && !v.trim()) ? NaN : Number(v)));
+  if (out.some(Number.isNaN)) throw new HttpError(422, `${name} must be a list of numbers.`);
+  return out;
+}
+
+/** A number in (0, hi]. */
+function bounded(v, hi, name) {
+  const n = typeof v === "number" || (typeof v === "string" && v.trim()) ? Number(v) : NaN;
+  if (!(n > 0 && n <= hi)) throw new HttpError(422, `${name} must be a number in (0, ${hi}].`);
   return n;
 }
 

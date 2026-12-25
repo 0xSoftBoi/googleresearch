@@ -1,9 +1,10 @@
 /**
- * Pure-JS port of timesfm3's classical baselines, empirical quantile bands and
- * comparison statistics.  Runs identically in a Cloudflare Worker (the free
- * tier's 10 ms CPU budget is plenty) and in the browser.  Mirrors
- * timesfm3/baselines.py, timesfm3/serving/registry.py and
- * timesfm3/evaluation.py; the Python test-suite is the reference.
+ * Pure-JS port of timesfm3's classical baselines, empirical quantile bands,
+ * comparison statistics and volatility models.  Runs identically in a
+ * Cloudflare Worker (the free tier's 10 ms CPU budget is plenty) and in the
+ * browser.  Mirrors timesfm3/baselines.py, timesfm3/serving/registry.py,
+ * timesfm3/evaluation.py and timesfm3/quant/volatility.py; the Python
+ * test-suite is the reference.
  */
 
 export const QUANTILE_LEVELS = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
@@ -331,4 +332,76 @@ export async function detectAnomalies(forecastFn, values, context = 96, block = 
   const anomalies = [];
   for (let i = 0; i < n; i++) if (Number.isFinite(scores[i]) && scores[i] > threshold) anomalies.push({ index: i, value: x[i], expected: expected[i], lower: lower[i], upper: upper[i], score: scores[i], direction: x[i] > expected[i] ? "high" : "low" });
   return { scores, expected, lower, upper, anomalies, n_scored: scores.filter(Number.isFinite).length };
+}
+
+/* ---------- volatility (quant/volatility.py, serving/app.py variance_report) ---------- */
+
+export const TRADING_DAYS = 252;
+const FLOOR_WINDOW = 252; // the zero-return floor is fixed from the first year: causal
+
+/** Squared daily returns, floored at 1e-4 x the median squared return of the first 252 finite days. */
+export function realizedVariance(returns, floorWindow = FLOOR_WINDOW) {
+  const head = returns.filter(Number.isFinite).slice(0, floorWindow).map((v) => v * v).sort((a, b) => a - b), k = head.length;
+  const median = k ? (k % 2 ? head[(k - 1) / 2] : (head[k / 2 - 1] + head[k / 2]) / 2) : NaN;
+  const floor = k ? Math.max(median * 1e-4, 1e-12) : 1e-12;
+  return returns.map((v) => Math.max(v * v, floor));
+}
+
+/** RiskMetrics recursion on a variance series: out[t] uses rv[:t] only, seeded with the mean of the first 20 finite values. */
+export function ewmaOfVariance(rv, lam = 0.94) {
+  const out = new Array(rv.length).fill(NaN), finite = [];
+  for (let i = 0; i < rv.length; i++) if (Number.isFinite(rv[i])) finite.push(i);
+  if (finite.length < 2) return out;
+  let v = mean(finite.slice(0, 20).map((i) => rv[i]));
+  const start = finite[0];
+  out[start] = v;
+  for (let t = start + 1; t < rv.length; t++) { out[t] = v; if (Number.isFinite(rv[t])) v = lam * v + (1 - lam) * rv[t]; }
+  return out;
+}
+
+const HAR_LAGS = { daily: 1, weekly: 5, monthly: 22 };
+
+/** Corsi (2009) HAR-RV in levels: OLS on a 99th-percentile-winsorized copy; returns [intercept, b_d, b_w, b_m] or null. */
+export function harFit(rv, ridge = 1e-8) {
+  const { weekly: w, monthly: m } = HAR_LAGS, n = rv.length;
+  if (n < m + 30 || rv.some((v) => !(v > 0) || !Number.isFinite(v))) return null;
+  const cap = quantile([...rv].sort((a, b) => a - b), 0.99), s = rv.map((v) => Math.min(v, cap));
+  const gram = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], rhs = [0, 0, 0, 0];
+  for (let t = m; t < n; t++) {
+    const row = [1, s[t - 1], mean(s.slice(t - w, t)), mean(s.slice(t - m, t))];
+    for (let a = 0; a < 4; a++) { rhs[a] += row[a] * s[t]; for (let b = 0; b < 4; b++) gram[a][b] += row[a] * row[b]; }
+  }
+  for (let a = 0; a < 4; a++) gram[a][a] += ridge;
+  return solve(gram, rhs);
+}
+
+/** Iterated multi-step HAR forecast, clipped to [max(q05, 0.1 x trailing month), 10 x max]. */
+export function harForecast(rv, horizon) {
+  const { weekly: w, monthly: m } = HAR_LAGS;
+  const beta = harFit(rv);
+  if (!beta) return new Array(horizon).fill(rv.length ? rv[rv.length - 1] : NaN);
+  const hist = rv.slice(-m), out = new Array(horizon);
+  for (let i = 0; i < horizon; i++) {
+    const arr = hist.slice(-m), nxt = dot(beta, [1, arr[arr.length - 1], mean(arr.slice(-w)), mean(arr)]);
+    out[i] = nxt; hist.push(nxt);
+  }
+  let hi = -Infinity; for (const v of rv) if (v > hi) hi = v;
+  const lo = Math.max(quantile([...rv].sort((a, b) => a - b), 0.05), 0.1 * mean(rv.slice(-m)));
+  return out.map((v) => Math.min(Math.max(v, lo), hi * 10));
+}
+
+/** Same report as the Python /v1/volatility: RiskMetrics + HAR variance paths and Moreira-Muir weights. */
+export function varianceReport(returns, horizon, volTarget, maxLeverage) {
+  const rv = realizedVariance(returns), n = rv.length;
+  const ewma = ewmaOfVariance(rv);
+  const last = Number.isFinite(ewma[n - 1]) ? ewma[n - 1] : mean(rv.slice(-20));
+  const varRm = rv[n - 1] * 0.06 + last * 0.94; // one more update with today's return
+  const paths = [["riskmetrics", new Array(horizon).fill(varRm)]];
+  if (n >= HAR_LAGS.monthly + 30) paths.push(["har", harForecast(rv.slice(-Math.min(n, 756)), horizon)]);
+  const forecasts = paths.map(([model, path]) => {
+    const meanVar = mean(path), annVol = Math.sqrt(meanVar * TRADING_DAYS);
+    const weight = Math.min(Math.max(volTarget / Math.max(annVol, 1e-8), 0), maxLeverage);
+    return { model, variance_path: path, mean_variance: meanVar, annualized_vol: annVol, weight };
+  });
+  return { horizon, n_returns: returns.length, realized_vol_annualized: Math.sqrt(mean(rv.slice(-21)) * TRADING_DAYS), forecasts };
 }
