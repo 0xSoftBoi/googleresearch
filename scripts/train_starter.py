@@ -101,7 +101,7 @@ def main() -> None:
             "best_val_loss": float(best_val),
             "train_minutes": float(minutes),
             "corpus": [s.name for s in sources],
-            "holdout": ["ETTh2"],
+            "holdout": ["ETTh2 (last 20% of dates; ETTm2 covers the rest)"],
         },
     )
     print(f"packaged starter checkpoint -> {args.out}")

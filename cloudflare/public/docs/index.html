@@ -22,7 +22,7 @@
 <h2>Anomalies</h2>
 <pre><code>curl -s -X POST /v1/anomalies -H 'content-type: application/json' \
   -d '{"series":[{"name":"cpu","values":[...]}],"model":"ewma","context":96,"block":24,"threshold":2}'</code></pre>
-<p>Each point is scored against the forecast made before it was seen; <code>score = 1</code> is the q10/q90 band edge, so 2 is roughly 2.6σ for a Gaussian band.</p>
+<p>Each point is scored against the forecast made before it was seen; <code>score = 1</code> is the q10/q90 band edge, so 2 is roughly 2.6σ for a Gaussian band. Set <code>"min_band"</code> to the smallest move that matters, in the units of the series, to keep smaller ones from being flagged.</p>
 <h2>Limits</h2>
 <p>30 requests per minute per IP. Requests over the size limits above return <code>413</code>; asking the edge for the TimesFM-3 model returns <code>400</code> pointing at <a href="/app">/app</a>. Errors are <code>{"detail": "..."}</code>.</p>
 </main></body></html>

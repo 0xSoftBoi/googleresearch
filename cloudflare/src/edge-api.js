@@ -82,17 +82,19 @@ async function edgeApiInner(c, { version }) {
     const block = int(body.block ?? 24, 1, 512, "block");
     const threshold = Number(body.threshold ?? 2.0);
     if (!(threshold > 0)) return json({ detail: "threshold must be > 0." }, 422);
+    const minBand = Number(body.min_band ?? 0);
+    if (!(minBand >= 0 && minBand < Infinity)) return json({ detail: "min_band must be a finite number >= 0." }, 422);
     const fn = async (ctxArr, h) => { const r = F.forecastClassical(name, [ctxArr], h, true); return { point: r.point[0], quantiles: r.quantiles[0] }; };
     const out = [];
     for (const [i, s] of series.entries()) {
       if (s.values.length > LIMITS.anomalySteps) return json({ detail: `Series are capped at ${LIMITS.anomalySteps} steps.` }, 413);
       let rep;
-      try { rep = await F.detectAnomalies(fn, s.values, context, block, threshold); } catch (e) { return json({ detail: e.message }, 400); }
+      try { rep = await F.detectAnomalies(fn, s.values, context, block, threshold, minBand); } catch (e) { return json({ detail: e.message }, 400); }
       const stamps = body.timestamps && body.timestamps.length === s.values.length ? body.timestamps : null;
       const fin = (v) => (Number.isFinite(v) ? v : null);
       out.push({ name: s.name || `series_${i}`, n_scored: rep.n_scored, n_flagged: rep.anomalies.length, anomalies: rep.anomalies.map((a) => ({ ...a, timestamp: stamps ? stamps[a.index] : null })), scores: body.include_scores ? rep.scores.map(fin) : null, expected: body.include_scores ? rep.expected.map(fin) : null, lower: body.include_scores ? rep.lower.map(fin) : null, upper: body.include_scores ? rep.upper.map(fin) : null });
     }
-    return json({ model: name, context, block, threshold, series: out, latency_ms: Date.now() - t0 });
+    return json({ model: name, context, block, threshold, min_band: minBand, series: out, latency_ms: Date.now() - t0 });
   }
   if (path === "/v1/volatility") return json({ detail: "Volatility forecasting runs in the self-hosted service (docker compose up)." }, 501);
   return json({ detail: "Not found." }, 404);

@@ -92,6 +92,38 @@ let input=''; process.stdin.on('data',d=>input+=d); process.stdin.on('end',async
             assert j["verdict"] == s["verdict"]
 
 
+def test_anomaly_scores_match(panel):
+    from timesfm3.anomaly import detect_anomalies
+
+    entry = ModelRegistry.from_env(include_bundled=False).get("last-value")
+    x = panel[1]
+    got = _run_js(f"""
+import * as F from './{JS}';
+let input=''; process.stdin.on('data',d=>input+=d); process.stdin.on('end',async()=>{{
+  const x=JSON.parse(input), out=[];
+  const fn=async(c,h)=>{{const r=F.forecastClassical('last-value',[c],h);return {{point:r.point[0],quantiles:r.quantiles[0]}};}};
+  for (const b of [0,2]) out.push((await F.detectAnomalies(fn,x,96,24,1,b)).scores);
+  console.log(JSON.stringify(out));
+}});""", [None if not np.isfinite(v) else float(v) for v in x])
+    for scores, min_band in zip(got, (0, 2)):
+        ref = detect_anomalies(entry, x, 96, 24, 1, min_band=min_band).scores
+        np.testing.assert_allclose(np.array(scores, dtype=float), ref, rtol=1e-5, atol=1e-5)
+
+
+def test_browser_scale_of_a_noisy_constant():
+    from timesfm3.scaling import SeriesScale
+
+    x = 7 * (1 + np.finfo(float).eps * np.random.default_rng(0).integers(-2, 3, 200))
+    x[50] = 7 * (1 + 40 * np.finfo(float).eps)
+    got = _run_js("""
+import { fitScale } from './cloudflare/public/js/timesfm3-onnx.js';
+let input=''; process.stdin.on('data',d=>input+=d); process.stdin.on('end',()=>console.log(JSON.stringify(fitScale(JSON.parse(input)))));
+""", x.tolist())
+    ref = SeriesScale.fit(x)
+    assert (got["center"], got["scale"]) == pytest.approx((ref.center, ref.scale), rel=1e-14)
+    assert np.abs(x - got["center"]).max() <= got["noise"] < 1e-12
+
+
 @pytest.mark.parametrize("scale, shift", [(1.0, 0.0), (1e-5, 0.0), (1.0, 1e5)])
 def test_browser_forecaster_matches(scale, shift):
     """Same numbers as the Python forecaster, also far from unit scale."""
@@ -106,6 +138,8 @@ def test_browser_forecaster_matches(scale, shift):
         np.full(len(t), 2.0),
     ]) * scale + shift
     x[0, 50:60] = np.nan
+    x[0, 70] = 1.79e308  # beyond float32: missing in both
+    x[3] *= 1 + np.finfo(float).eps * rng.integers(-2, 3, len(t))
     context, horizon = 300, 300  # rolls once: one pass is 256 steps
     past, future = x[:, :context], x[2:, : context + horizon]
     f = TimesFM3Forecaster.from_checkpoint("timesfm3/assets/starter-small.pt", device="cpu")
