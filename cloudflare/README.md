@@ -14,6 +14,7 @@ from a static asset; signups land in Workers KV. There is no backend to host.
 | `POST /v1/forecast` | Classical models in JS: ≤32 series, ≤4096 context, ≤512 horizon, quantile bands, future timestamps |
 | `POST /v1/backtest` | Classical models: ≤4 series, ≤10 windows (the dashboard runs any size) |
 | `POST /v1/anomalies` | Classical models: ≤4 series |
+| `POST /v1/volatility` | RiskMetrics + HAR variance forecasts and Moreira–Muir weights, same validation, math and response as the self-hosted service |
 | `POST /api/waitlist`, `GET /api/leads` | Lead capture in KV (honeypot, dedupe by email); leads need `Authorization: Bearer $ADMIN_TOKEN` |
 | `/metrics` | Never exposed |
 
@@ -116,8 +117,9 @@ exports the checkpoint (dynamic series/time axes, horizon length as a tensor
 input, parity-checked against PyTorch to ~1e-6) plus a `.json` model card.
 `public/js/timesfm3-onnx.js` reproduces the Python forecaster's padding,
 rolling decode and quantile repair around the graph; `public/js/forecast.js`
-is the JS port of the classical baselines, empirical bands, backtest and
-anomaly scoring — `tests/test_js_parity.py` proves it reproduces the Python
+is the JS port of the classical baselines, empirical bands, backtest,
+anomaly scoring and volatility models — `tests/test_js_parity.py` and
+`tests/test_js_volatility_parity.py` check that it reproduces the Python
 numbers.
 
 Free-tier limits that shaped this: 10 ms CPU per request (hence the backtest
