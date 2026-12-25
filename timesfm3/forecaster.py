@@ -1,9 +1,10 @@
 """High-level numpy-in / numpy-out forecasting API for TimesFM-3.
 
-Handles patch-multiple padding, per-role tensor assembly, quantile-crossing
-repair, and horizons longer than the model's single-pass maximum by rolling
-the contiguous-patch-masked decode forward (the model's own point forecasts
-become context for the next chunk).
+Handles per-series scaling in float64 (:mod:`timesfm3.scaling`),
+patch-multiple padding, per-role tensor assembly, quantile-crossing repair,
+and horizons longer than the model's single-pass maximum by rolling the
+contiguous-patch-masked decode forward (the model's own point forecasts become
+context for the next chunk).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from .embedding import (
     ROLE_TARGET,
 )
 from .model import TimesFM3Model
+from .scaling import SeriesScale, as_float_array, interpolate_gaps
 
 
 @dataclasses.dataclass
@@ -87,8 +89,19 @@ class TimesFM3Forecaster:
         past_covariates: Sequence[np.ndarray] = (),
         future_covariates: Sequence[np.ndarray] = (),
         fix_quantile_crossing: bool = True,
+        *,
+        detrend: bool = False,
+        symmetric: bool = False,
+        nonnegative: bool = False,
+        interpolate: bool = False,
     ) -> ForecastResult:
         """Produces point and quantile forecasts for the target series.
+
+        Every series is first scaled to zero mean and unit variance in
+        float64, with statistics from the observed context the model can see
+        (never from the horizon), so ``a * x + b`` forecasts to ``a * f(x) +
+        b`` for ``a > 0``. Constant series are the exception: their bands
+        are about ``1e-3 * (1 + |level|)`` wide (see :meth:`SeriesScale.fit`).
 
         Args:
             targets: one or more 1-D arrays of length `context`; all series
@@ -104,9 +117,23 @@ class TimesFM3Forecaster:
             fix_quantile_crossing: sort each step's quantiles so the levels
                 are monotone (crossings can occur since quantiles are
                 predicted jointly but independently per level).
+            detrend: remove a least-squares line from each series whose
+                standard deviation it at least halves, and add it back to the
+                forecast. Fitted once, on the real context; known-future
+                covariates lose their own line over the horizon too. Helps
+                on trends; worse on random walks.
+            symmetric: average the forecast of the series with the negated
+                forecast of the negated series. Doubles the compute.
+            nonnegative: clamp at zero the forecasts of targets whose whole
+                context is nonnegative.
+            interpolate: fill gaps between observations linearly instead of
+                masking them from the model. Leading and trailing gaps stay
+                masked. Helps with scattered missing steps, not with long
+                gaps, and narrows the bands.
 
         Returns:
-            A :class:`ForecastResult` for the targets, in original units.
+            A :class:`ForecastResult` for the targets, in original units
+            (float64).
         """
         cfg = self.config
         if not targets:
@@ -127,37 +154,57 @@ class TimesFM3Forecaster:
                     f"({context + horizon} steps), got {len(series)}."
                 )
 
-        # Evolving contexts: the model's own point forecasts are appended so
-        # long horizons can roll forward chunk by chunk.
+        if symmetric and not np.allclose(np.add(cfg.quantiles, cfg.quantiles[::-1]), 1.0):
+            raise ValueError("symmetric needs quantile levels that mirror around 0.5.")
+
         num_targets = len(targets)
-        evolving = [
-            np.asarray(s, dtype=np.float32).copy()
-            for s in list(targets) + list(past_covariates)
+        series = [
+            as_float_array(s)
+            for s in [*targets, *past_covariates, *future_covariates]
         ]
-        known = [np.asarray(s, dtype=np.float32) for s in future_covariates]
+        window = slice(max(0, context - cfg.max_context_len), context)
+        scales = [SeriesScale.fit(s[window], detrend) for s in series]
+        scaled = [m.apply(s, 1 - context) for m, s in zip(scales, series)]
+        if interpolate:
+            scaled = [interpolate_gaps(z) for z in scaled]
+
+        # Evolving contexts: the model's own point forecasts are appended so
+        # long horizons can roll forward chunk by chunk, in scaled units.
+        num_evolving = num_targets + len(past_covariates)
+        evolving, known = scaled[:num_evolving], scaled[num_evolving:]
 
         point_chunks: list[np.ndarray] = []
         quantile_chunks: list[np.ndarray] = []
         produced = 0
         while produced < horizon:
             chunk = min(horizon - produced, cfg.max_horizon_len)
-            ctx_len = context + produced
-            point, quantiles = self._forecast_chunk(
-                evolving=evolving,
-                num_targets=num_targets,
-                known=[s[: ctx_len + chunk] for s in known],
-                chunk=chunk,
-            )
+            seen = [s[: context + produced + chunk] for s in known]
+            point, quantiles = self._forecast_chunk(evolving, num_targets, seen, chunk)
+            if fix_quantile_crossing:
+                quantiles = np.sort(quantiles, axis=-1)
+            if symmetric:
+                neg_point, neg_quantiles = self._forecast_chunk(
+                    [-s for s in evolving], num_targets, [-s for s in seen], chunk
+                )
+                if fix_quantile_crossing:
+                    neg_quantiles = np.sort(neg_quantiles, axis=-1)
+                point = (point - neg_point) / 2
+                quantiles = (quantiles - neg_quantiles[..., ::-1]) / 2
             point_chunks.append(point[:num_targets])
             quantile_chunks.append(quantiles[:num_targets])
-            for i in range(len(evolving)):
-                evolving[i] = np.concatenate([evolving[i], point[i]])
+            evolving = [np.concatenate([s, p]) for s, p in zip(evolving, point)]
             produced += chunk
 
         point = np.concatenate(point_chunks, axis=1)
         quantiles = np.concatenate(quantile_chunks, axis=1)
-        if fix_quantile_crossing:
-            quantiles = np.sort(quantiles, axis=-1)
+        point = np.stack([m.invert(p, 1) for m, p in zip(scales, point)])
+        quantiles = np.stack([m.invert(q, 1) for m, q in zip(scales, quantiles)])
+        if nonnegative:
+            for i in range(num_targets):
+                past = series[i][np.isfinite(series[i])]
+                if len(past) and past.min() >= 0:
+                    np.maximum(point[i], 0.0, out=point[i])
+                    np.maximum(quantiles[i], 0.0, out=quantiles[i])
         return ForecastResult(
             point=point,
             quantiles=quantiles,
@@ -173,6 +220,9 @@ class TimesFM3Forecaster:
     ) -> tuple[np.ndarray, np.ndarray]:
         """Single-pass decode of `chunk` steps for every series.
 
+        Input and output are in whatever units the caller passes; `forecast`
+        passes scaled series.
+
         Args:
             evolving: targets followed by past covariates, each of one shared
                 context length (only the context — nothing beyond it).
@@ -183,7 +233,7 @@ class TimesFM3Forecaster:
         Returns:
             (point, quantiles) for the evolving series over the chunk:
             point is (len(evolving), chunk), quantiles is
-            (len(evolving), chunk, Q), both denormalized.
+            (len(evolving), chunk, Q), both in the units of the input.
         """
         cfg = self.config
         context = len(evolving[0])
@@ -207,13 +257,13 @@ class TimesFM3Forecaster:
 
         # NaN input values are treated as missing observations.
         for row, series in enumerate(evolving):
-            chunk_vals = series[crop:]
+            chunk_vals = series[crop:].astype(np.float32)
             values[0, row, left_pad:padded_context] = np.nan_to_num(chunk_vals)
             observed[0, row, left_pad:padded_context] = np.isfinite(chunk_vals)
         for offset, series in enumerate(known):
             row = len(evolving) + offset
-            ctx_vals = series[crop:context]
-            hor_vals = series[context:]
+            ctx_vals = series[crop:context].astype(np.float32)
+            hor_vals = series[context:].astype(np.float32)
             values[0, row, left_pad:padded_context] = np.nan_to_num(ctx_vals)
             values[0, row, padded_context : padded_context + chunk] = (
                 np.nan_to_num(hor_vals)

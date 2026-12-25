@@ -1,7 +1,7 @@
 """``timesfm3`` command-line interface.
 
     timesfm3 serve [--port 8000] [--checkpoint PATH ...] [--api-key KEY]
-    timesfm3 forecast data.csv --horizon 24 [--model NAME] [--output out.csv]
+    timesfm3 forecast data.csv --horizon 24 [--model NAME] [--output out.csv] [--detrend ...]
     timesfm3 backtest data.csv --context 256 --horizon 24 [--models a,b]
     timesfm3 models [--checkpoint PATH ...]
     timesfm3 anomalies data.csv [--context 96] [--threshold 2] [--model NAME]
@@ -23,6 +23,15 @@ import sys
 import numpy as np
 
 from . import __version__
+
+
+#: Switches of TimesFM3Forecaster.forecast offered by ``timesfm3 forecast``.
+FORECAST_OPTIONS = {
+    "detrend": "Forecast around a linear trend where one dominates the context.",
+    "symmetric": "Average with the negated forecast of the negated series (2x compute).",
+    "nonnegative": "Clamp at zero where the context is nonnegative.",
+    "interpolate": "Fill gaps between observations linearly instead of masking them.",
+}
 
 
 def _registry(args, include_bundled: bool = True):
@@ -88,7 +97,8 @@ def cmd_forecast(args) -> int:
         names, values = table.names, table.values
     registry = _registry(args)
     entry = registry.get(args.model)
-    result = entry.forecast([v for v in values], args.horizon)
+    options = {k: True for k in FORECAST_OPTIONS if getattr(args, k)}
+    result = entry.forecast([v for v in values], args.horizon, **options)
     stamps = None
     if table.timestamps:
         step = parse_freq(args.freq) if args.freq else infer_step(table.timestamps)
@@ -319,6 +329,8 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--freq", default=None, help="Output timestamp step (e.g. 1h, D).")
     f.add_argument("--output", "-o", default=None, help="Write here (.csv or .json); default stdout.")
     f.add_argument("--format", choices=["csv", "json"], default="csv")
+    for option, text in FORECAST_OPTIONS.items():
+        f.add_argument(f"--{option}", action="store_true", help=f"TimesFM-3 only. {text}")
     _add_model_args(f)
     f.set_defaults(func=cmd_forecast)
 
