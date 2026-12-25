@@ -2,24 +2,35 @@
 
     python scripts/compare_starters.py models/released-small.pt
 
-The protocol is fixed here, before any candidate is trained:
+The protocol was fixed here before any candidate was trained, with one later
+change noted below:
 
 - **Data:** the holdout in ``timesfm3/data/holdout.py`` (Italian day-ahead
   prices, three zones). Neither checkpoint may have trained on it, and the
   candidate must have named it in its metadata, which the training script
-  writes. Otherwise this script refuses to score.
+  writes. Fine-tuned checkpoints are refused: what they were tuned on cannot
+  be checked. Otherwise this script refuses to score.
 - **Origins:** the last 364 midnights with a full week of actuals after them.
 - **Context:** 512 hours, each zone forecast on its own.
 - **Primary endpoint:** mean pinball loss over the nine quantiles, 24 hours
   ahead. Each zone's loss is divided by its mean absolute day-over-day change
   before the first origin, then averaged over zones, giving one number per
   origin.
-- **Secondary:** the same at 168 hours; 24 hours with the day-ahead demand and
-  wind forecasts as known-future covariates; MAE of the point forecast in all
-  three; last-value and same-hour-yesterday baselines (MAE only).
+- **Secondary:** the same at 168 hours, on every 7th origin (52 weeks that do
+  not overlap) and reported as a ratio with its interval, without a p-value or
+  verdict; 24 hours with the day-ahead demand and wind forecasts as
+  known-future covariates; MAE of the point forecast in all three; last-value and same-hour-yesterday baselines (MAE only).
 - **Test:** Diebold-Mariano with HAC variance on the per-origin losses, and a
-  bootstrap interval that resamples blocks of 14 consecutive origins. The
+  bootstrap interval that resamples blocks of 14 consecutive days. The
   candidate is "better" only if the primary endpoint says so.
+
+Changed on 2026-12-25, before the first scoring: the 168-hour endpoint used
+all 364 daily origins and gave a verdict. Its windows overlap by six days, and
+the test's 7 HAC lags under-cover that: in simulation it rejected a true null
+in about 10% of cases at a nominal 5%. On weekly origins the test still
+rejected about 7% (and more under autocorrelation), so there is no verdict;
+read the interval as slightly too narrow for the same reason. The primary
+24-hour endpoint is unchanged.
 
 Do not tune a model on the result: a second look at the same holdout is no
 longer a holdout. Model selection belongs to the validation tails in
@@ -42,8 +53,9 @@ CONTEXT = 512
 ORIGINS = 364
 MAX_HORIZON = 168
 BLOCK = 14
-#: name -> (horizon, use known-future covariates); the first is primary.
-TASKS = {"24h": (24, False), "168h": (168, False), "24h+covariates": (24, True)}
+#: name -> (horizon, use known-future covariates, days between origins); the
+#: first is primary. Only daily tasks get a p-value and a verdict.
+TASKS = {"24h": (24, False, 1), "168h": (168, False, 7), "24h+covariates": (24, True, 1)}
 BUNDLED = "timesfm3/assets/starter-small.pt"
 
 
@@ -68,6 +80,19 @@ def score(forecaster, panels, origins: np.ndarray, horizon: int, covariates: boo
             out[0, i] += pinball(r.quantiles[0], truth, r.quantile_levels) / scale
             out[1, i] += np.abs(r.point[0] - truth).mean() / scale
     return out / len(panels)
+
+
+def check_provenance(name: str, meta: dict) -> None:
+    """Exits unless the metadata rules out training on the holdout."""
+    if "base_checkpoint" in meta:
+        raise SystemExit(f"{name} was fine-tuned on data its metadata cannot identify.")
+    corpus = meta.get("corpus")
+    if not corpus:
+        raise SystemExit(f"{name}: no training corpus in the metadata; cannot rule out overlap.")
+    if training_conflicts(corpus, [HOLDOUT_NAME]):
+        raise SystemExit(f"{name} was trained on the holdout.")
+    if name == "candidate" and HOLDOUT_NAME not in meta.get("holdout", ()):
+        raise SystemExit(f"candidate does not name {HOLDOUT_NAME!r} as its holdout.")
 
 
 class _Naive:
@@ -99,13 +124,7 @@ def main() -> None:
         for name, path in (("baseline", args.baseline), ("candidate", args.candidate))
     }
     for name, model in models.items():
-        corpus = model.meta.get("corpus")
-        if not corpus:
-            raise SystemExit(f"{name}: no training corpus in the metadata; cannot rule out overlap.")
-        if training_conflicts(corpus, [HOLDOUT_NAME]):
-            raise SystemExit(f"{name} was trained on the holdout.")
-    if HOLDOUT_NAME not in models["candidate"].meta.get("holdout", ()):
-        raise SystemExit(f"candidate did not name {HOLDOUT_NAME!r} as its holdout before training.")
+        check_provenance(name, model.meta)
 
     panels = load_holdout(args.data)
     days = len(panels[0].price) // 24
@@ -119,24 +138,30 @@ def main() -> None:
         "baseline": {"path": args.baseline, "meta": models["baseline"].meta},
         "tasks": {},
     }
-    for task, (horizon, covariates) in TASKS.items():
-        losses = {n: score(m, panels, origins, horizon, covariates) for n, m in models.items()}
-        rows = {}
+    for task, (horizon, covariates, stride) in TASKS.items():
+        starts = origins[::stride]
+        losses = {n: score(m, panels, starts, horizon, covariates) for n, m in models.items()}
+        rows: dict = {"origins": len(starts)}
         for k, metric in enumerate(("pinball", "mae")):
-            c = compare({n: v[k] for n, v in losses.items()}, "baseline", groups=blocks)["candidate"]
+            c = compare(
+                {n: v[k] for n, v in losses.items()}, "baseline", groups=blocks[::stride]
+            )["candidate"]
             rows[metric] = {
                 "candidate": c.mean_loss, "baseline": c.reference_loss, "ratio": c.ratio,
-                "ci95": [c.ci_low, c.ci_high], "p_value": c.p_value, "verdict": c.verdict,
+                "ci95": [c.ci_low, c.ci_high],
             }
+            if stride == 1:
+                rows[metric] |= {"p_value": c.p_value, "verdict": c.verdict}
         for name, period in (("last-value", 1), ("yesterday", 24)):
-            rows[f"mae_{name}"] = float(score(_Naive(period), panels, origins, horizon, False)[1].mean())
+            rows[f"mae_{name}"] = float(score(_Naive(period), panels, starts, horizon, False)[1].mean())
         report["tasks"][task] = rows
         primary = " (primary)" if task == next(iter(TASKS)) else ""
         for metric in ("pinball", "mae"):
             r = rows[metric]
+            verdict = f"p={r['p_value']:.3g}  {r['verdict']}" if "verdict" in r else "no verdict"
             print(f"{task:15s} {metric:8s} candidate {r['candidate']:.4f}  baseline {r['baseline']:.4f}  "
-                  f"ratio {r['ratio']:.3f} [{r['ci95'][0]:.3f}, {r['ci95'][1]:.3f}]  p={r['p_value']:.3g}  "
-                  f"{r['verdict']}{primary if metric == 'pinball' else ''}")
+                  f"ratio {r['ratio']:.3f} [{r['ci95'][0]:.3f}, {r['ci95'][1]:.3f}]  "
+                  f"{verdict}{primary if metric == 'pinball' else ''}")
         print(f"{'':15s} mae      last-value {rows['mae_last-value']:.4f}  yesterday {rows['mae_yesterday']:.4f}")
     if args.out:
         with open(args.out, "x") as f:

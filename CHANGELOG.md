@@ -23,6 +23,10 @@
   within `--max-minutes`. `scripts/compare_starters.py` scores the result
   against the bundled starter on Italian day-ahead prices, a holdout fixed in
   `timesfm3/data/holdout.py` before training. No trained checkpoint ships yet.
+- `timesfm3 finetune` adds its data to the checkpoint's `corpus` and keeps the
+  base model's `holdout` only as `base_holdout`; `compare_starters.py` refuses
+  fine-tuned checkpoints. `/v1/models` reports `max_horizon_single_pass: null`
+  for the new architecture.
 - `scripts/export_onnx.py` refuses the new architecture; the browser port only
   runs the original one.
 

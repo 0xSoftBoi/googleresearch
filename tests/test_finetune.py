@@ -1,4 +1,5 @@
 import os
+import runpy
 
 import numpy as np
 import pytest
@@ -13,6 +14,9 @@ from timesfm3.released_train import LABEL_CLIP, released_loss
 from timesfm3.train import train
 
 
+COMPARE = os.path.join(os.path.dirname(__file__), "..", "scripts", "compare_starters.py")
+
+
 @pytest.fixture(scope="module")
 def base_ckpt(tmp_path_factory):
     cfg = TimesFM3Config.tiny()
@@ -21,7 +25,9 @@ def base_ckpt(tmp_path_factory):
     raw = d / "raw.pt"
     torch.save({"config": cfg, "model": TimesFM3Model(cfg).state_dict()}, raw)
     packed = d / "base.pt"
-    package_checkpoint(str(raw), str(packed), meta={"name": "tiny-base"})
+    package_checkpoint(str(raw), str(packed), meta={
+        "name": "tiny-base", "corpus": ["ETTh1"], "holdout": ["italy-day-ahead"],
+    })
     return str(packed)
 
 
@@ -82,6 +88,15 @@ def test_finetune_writes_package_and_evaluates(base_ckpt, panel, tmp_path):
     f = TimesFM3Forecaster.from_checkpoint(str(out), device="cpu")
     assert f.meta["name"] == "ft" and f.meta["base_checkpoint"] == base_ckpt
     assert f.meta["finetune_series"] == 2
+    assert f.meta["corpus"] == ["ETTh1", "fine-tuning data: ft"]
+    assert "holdout" not in f.meta and f.meta["base_holdout"] == ["italy-day-ahead"]
+    check = runpy.run_path(COMPARE)["check_provenance"]
+    clean = {"corpus": ["ETTh1"], "holdout": ["italy-day-ahead"]}
+    check("candidate", clean)
+    # Also refused: fine-tuned files written before the metadata was corrected.
+    for meta in (f.meta, {**clean, "base_checkpoint": base_ckpt}):
+        with pytest.raises(SystemExit, match="fine-tuned"):
+            check("candidate", meta)
     ev = rep.evaluation
     assert "error" not in ev
     assert {s["model"] for s in ev["scores"]} == {"base", "ft", "ewma", "ar4", "last-value"}
@@ -147,6 +162,14 @@ def test_released_training_lowers_the_loss_and_finetunes(panel, tmp_path):
                    context_patches=2, horizon_patches=1, eval_windows=2, device="cpu",
                    verbose=False)
     assert np.isfinite(rep.best_val_loss) and "error" not in rep.evaluation
+
+    flat_tail = panel.copy()
+    flat_tail[:, int(1200 * 0.8):] = 7.0  # nothing to validate on: refuse before training
+    never = tmp_path / "never.pt"
+    with pytest.raises(ValueError, match="nothing was trained"):
+        finetune(flat_tail, str(base), str(never), steps=3, context_patches=2,
+                 horizon_patches=1, device="cpu", verbose=False)
+    assert not never.exists()
 
 
 def test_released_loss_is_bounded_on_flat_histories():

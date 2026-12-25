@@ -13,5 +13,10 @@ under the TimesFM Non-Commercial License v1.0, which forbids commercial and
 production use. The weights in this repository carry the same Apache-2.0
 license as the code and may be used commercially.
 
+The behaviour implemented in timesfm3/released.py was read from Google's
+published inference code, google-research/timesfm (src/timesfm3/torch),
+licensed under the Apache License, Version 2.0. The code here is written
+independently, and no Google weights are included.
+
 "TimesFM" is a name used by Google Research for its models; this project is
 not affiliated with or endorsed by Google.

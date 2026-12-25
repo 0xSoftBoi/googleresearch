@@ -255,8 +255,6 @@ def train_released(
             if count > 0:
                 per_horizon.append(sum(s for s, _ in scored) / count)
         model.train()
-        if not per_horizon:
-            raise ValueError("Every validation window has a flat or too short history.")
         return float(np.mean(per_horizon))
 
     # Norm gains, query scales and the head bias are not decayed.
@@ -271,6 +269,12 @@ def train_released(
     gaps = torch.Generator().manual_seed(seed)
     window = context_patches + horizon_patches
     begun = timed_from = time.monotonic()
+    # What can be scored depends on the windows, not the weights: fail now
+    # rather than at the first validation.
+    if not any(horizon_pinball(model, b, h)[1] > 0 for h in val_horizons for b in val_set):
+        raise ValueError(
+            "Every validation window has a flat or too short history; nothing was trained."
+        )
     running, best_val = 0.0, float("inf")
     for step, batch in enumerate(loader, start=1):
         for group in optimizer.param_groups:

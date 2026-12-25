@@ -8,6 +8,7 @@ import timesfm3
 from timesfm3 import TimesFM3Config, TimesFM3Forecaster, TimesFM3Model, build_model
 from timesfm3.checkpoint import load_checkpoint, package_checkpoint
 from timesfm3.embedding import ROLE_FUTURE_COVARIATE, ROLE_PAST_COVARIATE, ROLE_TARGET
+from timesfm3.serving.registry import ModelRegistry
 
 STARTER = os.path.join(os.path.dirname(timesfm3.__file__), "assets", "starter-small.pt")
 
@@ -152,6 +153,8 @@ def test_released_forecaster_round_trip(tmp_path):
     package_checkpoint(str(raw), str(packed), meta={"name": "released"}, half=False)
     f = TimesFM3Forecaster.from_checkpoint(str(packed), device="cpu")
     direct = TimesFM3Forecaster(model.config, model=model, device="cpu")
+    entry = ModelRegistry().add_checkpoint(str(packed), device="cpu")
+    assert entry.meta["max_horizon_single_pass"] is None  # any horizon
 
     t = np.arange(400)
     y = 50 + 5 * np.sin(2 * np.pi * t / 24)

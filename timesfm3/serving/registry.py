@@ -216,7 +216,10 @@ class ModelRegistry:
                 **meta,
                 "path": path,
                 "max_context": cfg.max_context_len,
-                "max_horizon_single_pass": cfg.max_horizon_len,
+                # None: the released layout decodes any horizon in one pass.
+                "max_horizon_single_pass": (
+                    None if cfg.architecture == "released" else cfg.max_horizon_len
+                ),
                 "device": str(forecaster.device),
             },
             supports_covariates=True,

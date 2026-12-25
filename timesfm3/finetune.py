@@ -98,8 +98,16 @@ def finetune(
     minutes = (time.time() - t0) / 60
     best_val = min(h["val_loss"] for h in history if "val_loss" in h)
     os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
+    # The base model's holdout claim does not cover this data, whose origin is
+    # unknown here: record it as corpus and keep the claim only as the base's.
+    base_meta = {k: v for k, v in state["meta"].items() if k not in ("created", "dtype")}
+    if "holdout" in base_meta:
+        base_meta["base_holdout"] = base_meta.pop("holdout")
+    corpus = base_meta.get("corpus") or ["unknown (not recorded in the base checkpoint)"]
+    corpus = [corpus] if isinstance(corpus, str) else list(corpus)
     package_checkpoint(scratch, output, meta={
-        **{k: v for k, v in state["meta"].items() if k not in ("created", "dtype")},
+        **base_meta,
+        "corpus": [*corpus, f"fine-tuning data: {name}"],
         "name": name,
         "description": f"Fine-tuned from {state['meta'].get('name', base_checkpoint)} "
                        f"on {values.shape[0]} customer series ({steps} steps).",

@@ -232,9 +232,16 @@ earlier token to stay put.
 The checkpoint is chosen on the last 20% of each training series. Validation
 losses are not comparable between the two architectures. The holdout is Italian
 day-ahead electricity prices (NORD, SUD, SICI), named in
-`timesfm3/data/holdout.py` and in the checkpoint before training. The primary
-endpoint is the 24-hour pinball loss; the rest is secondary. Do not select
-models on it.
+`timesfm3/data/holdout.py` before training and written to the checkpoint's
+metadata when it is packaged afterwards. The primary endpoint is the 24-hour
+pinball loss; the rest is secondary, and the 168-hour result is an interval
+without a verdict. Do not select models on it. A fine-tuned checkpoint is
+refused, because its metadata cannot rule out that it saw the holdout.
+
+`released_small` accepts 32 context patches (1,024 steps), but this recipe
+trains on windows of at most 20 patches (640 steps), context and horizon
+together. Anything longer relies on extrapolation, including the 168-hour
+comparison (16 context + 6 horizon patches).
 
 ETTm2 is left out of its training data because it holds ETTh2
 (`docs/VERIFICATION.md` §21).
