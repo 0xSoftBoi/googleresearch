@@ -207,11 +207,11 @@ the first 80% of ETTm2. The ETTh2 windows here come from the last 20%, so they
 are unseen dates of known series, not a zero-shot dataset
 ([`docs/VERIFICATION.md`](docs/VERIFICATION.md) §21).
 
-Unlike the synthetic-only checkpoint, the real-corpus model beats
-seasonal-naive on both; calendar
-covariates through the known-future pathway contribute a further ~13%,
-and the 9 quantiles are calibrated to a mean absolute coverage gap of
-0.064 on ETTh2.
+With calendar covariates the model beats seasonal-naive on both. Without them
+it still does on ETTh2 but loses on ETTh1 (0.81 against 0.73). Feeding the
+calendar through the known-future pathway cuts MAE by about 13% on ETTh2 and
+18% on ETTh1. The 9 quantiles are calibrated to a mean absolute coverage gap
+of 0.064 on ETTh2.
 
 ## Hedge-fund applications (real market data)
 

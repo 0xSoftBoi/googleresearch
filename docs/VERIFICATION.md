@@ -43,7 +43,7 @@ wrote the documents; where a figure could not be re-derived it is marked.
 | Claim | Verdict | Evidence |
 |---|---|---|
 | Notebook was actually executed: 5.2 M params, 25 min on CPU | REPRODUCED (provenance) | Cell execution metadata: training cell ran 03:39:03 → 04:04:02 UTC on 2026-09-01 (25.0 min, printed `wall time: 25.0 min`); git commits `bc6dfe5` (03:39) and `faebb3b` (04:04) bracket it. Execution counts are sequential 1–8. |
-| Scaled-MAE table: ETTh1 +cal 0.66 / 1.10 / 0.73; ETTh1 no-cal 0.81; ETTh2 zero-shot +cal 0.76 / 1.06 / 0.92; no-cal 0.87; calendar ≈13%; calibration gap 0.064 | REPRODUCED (from stored outputs) | Cell outputs contain exactly 0.659 / 1.097 / 0.734, 0.807, 0.760 / 1.061 / 0.921, 0.872, "+12.9% improvement", "0.064". The notebook itself was **not** re-executed (25 min of training whose checkpoint is not shipped); the bundled starter uses the identical recipe and its ETTh2 backtest reproduced (§1). |
+| Scaled-MAE table: ETTh1 +cal 0.66 / 1.10 / 0.73; ETTh1 no-cal 0.81; ETTh2 ~~zero-shot~~ (withdrawn in §21) +cal 0.76 / 1.06 / 0.92; no-cal 0.87; calendar ≈13% on ETTh2; calibration gap 0.064 | REPRODUCED (from stored outputs) | Cell outputs contain exactly 0.659 / 1.097 / 0.734, 0.807, 0.760 / 1.061 / 0.921, 0.872, "+12.9% improvement", "0.064". The notebook itself was **not** re-executed (25 min of training whose checkpoint is not shipped); the bundled starter uses the identical recipe and its ETTh2 backtest reproduced (§1). |
 
 ## 3. Hedge-fund applications (`docs/HEDGE_FUND_APPLICATIONS.md`, README)
 
@@ -834,8 +834,69 @@ moves MAE but lowers pinball loss on counts (0.628 to 0.607 at H = 24, 0.741 to
 three sets with 12-step gaps, and always narrows the bands, which are too
 narrow on ETTh2 already.
 
+### Fine-tuning
+
+Fine-tuning used to train on raw float32 values, where the floor still
+flattened small-unit data that the forecaster scales first. It now scales each
+series in float64 with the mean and standard deviation of its training region.
+On the demo panel, held-out MAE divided by the unit (last 400 steps, context
+256, horizon 64, 2 windows for each of 7 series):
+
+```bash
+python - <<'EOF'
+import random
+import numpy as np
+from timesfm3.finetune import finetune
+from timesfm3.tabular import read_series_csv
+x = np.asarray(read_series_csv("timesfm3/serving/static/sample.csv").values)
+for a, b in ((1, 0), (1e-5, 0), (1, 1e4)):
+    random.seed(0)  # the version before did not seed this itself
+    r = finetune(a * x + b, "timesfm3/assets/starter-small.pt", "/tmp/ft.pt",
+                 steps=40, batch_size=8, device="cpu", verbose=False)
+    print(a, b, *(f"{s['model']} {s['mean_loss'] / a:.3f}"
+                  for s in r.evaluation["scores"] if s["model"] in ("base", "finetuned")))
+EOF
+```
+
+| Input | Base | Fine-tuned, before (`041f52a`) | Fine-tuned, now |
+|---|---|---|---|
+| original | 2.855 | 2.482 | 2.482 |
+| ×1e-5 | 2.855 | 2.795 | 2.482 |
+| +10,000 | 2.855 | 2.545 | 2.482 |
+
+This shows that units no longer matter, not how much fine-tuning helps: it is
+one seed and 14 windows, and the step whose weights are kept is chosen by
+validation loss on windows from the same held-out tail.
+
 ### Known limits
 
+- Anomaly flags on nearly constant series went up, because bands follow the
+  series' own spread. The starter with default settings, 504 scored steps, seed
+  0 (before is `bde4266`, which has no `min_band`):
+
+  | Series | Before | Now | Now, `min_band=0.01` |
+  |---|---|---|---|
+  | standard normal noise | 27 | 27 | 27 |
+  | the same noise ×1e-3, +100 | 0 | 27 | 0 |
+  | 20.00, with 5% of readings at 20.01 | 0 | 26 | 0 |
+
+  The first two rows are one series in two units, so equal counts are right, and
+  the old 0 came from the floor. Whether such moves matter is for the user to
+  say, with `min_band`.
+
+  ```bash
+  python - <<'EOF'
+  import numpy as np
+  from timesfm3.anomaly import detect_anomalies
+  from timesfm3.serving.registry import ModelRegistry
+  e = ModelRegistry.from_env().get("starter-small")
+  g = np.random.default_rng(0)
+  z = g.normal(size=600)
+  s = np.where(g.random(600) < .05, 20.01, 20.0)
+  for x in (z, 100 + 1e-3 * z, s):
+      print([int(detect_anomalies(e, x, min_band=b).flagged.sum()) for b in (0, .01)])
+  EOF
+  ```
 - A constant series still has bands of about `1e-3 * (1 + |level|)`, so it does
   not follow a change of units. "Constant" means a standard deviation within 16
   rounding errors of the level: 3.6e-15 of it for float64 input, 1.9e-6 for
@@ -844,7 +905,10 @@ narrow on ETTh2 already.
   with noise of 1e-4 had a mean band width of 0.013 and now has 0.00019.
 - A known-future covariate that hardly moves in the context and jumps in the
   horizon now reaches the network as a larger value than before. Not measured.
-- Models were trained with the floor in place, and training still uses it.
+- The starter was trained with the floor in place, and pre-training still uses
+  it. Fine-tuning scales first (above) but once per series, not per window: a
+  window that varies by less than about 1e-3 of its series' overall spread is
+  still flattened in training.
 
 ### Claims about the released model
 

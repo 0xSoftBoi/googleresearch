@@ -171,6 +171,11 @@ class AnomalyRequest(BaseModel):
     context: int = Field(default=96, ge=8, le=16384, description="History used before each block.")
     block: int = Field(default=24, ge=1, le=512, description="Steps forecast per origin.")
     threshold: float = Field(default=2.0, gt=0, description="Score above which a point is flagged (1 = 80% band edge).")
+    min_band: float = Field(
+        default=0.0, ge=0, allow_inf_nan=False,
+        description="Least distance from the median to a band edge, in the units of the series "
+        "(e.g. the sensor's resolution). 0 keeps the model's own band.",
+    )
     timestamps: list[str] | None = None
     include_scores: bool = Field(default=False, description="Return the full per-step score/expected/band arrays.")
 
@@ -202,6 +207,7 @@ class AnomalyResponse(BaseModel):
     context: int
     block: int
     threshold: float
+    min_band: float = 0.0
     series: list[SeriesAnomalies]
     latency_ms: float
 

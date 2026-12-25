@@ -98,6 +98,14 @@ flat, so the two score the same spike differently. The
 suite's `tests/test_anomaly.py` pins the behaviour on a random walk with two
 planted ±8 spikes: both flagged, at most a handful of false alarms.
 
+A TimesFM-3 band follows the series' own spread, whatever its level or units.
+On a series that hardly moves, such as a sensor that reads 20.00 with an
+occasional 20.01, the band is therefore very narrow and tiny moves are flagged.
+If those do not matter to you, pass `--min-band` with the smallest move that
+does, in the units of the data (here `--min-band 0.01`): no band edge is then
+closer to the median than that, and a point is flagged only if it is more than
+threshold × min-band away. The default is 0, the model's own band.
+
 ### Fine-tune on your data and prove it helped
 
 ```bash
@@ -105,7 +113,8 @@ timesfm3 finetune sales.csv --out sales-v1.pt --name sales-v1 --steps 300 --peri
 ```
 
 Starts from the bundled checkpoint, trains on the first 80% of your panel,
-validates on the last 20%, packages the result, then runs the same
+validates on the last 20%, packages the result (each series is scaled with the
+mean and spread of its first 80%, so units do not matter), then runs the same
 walk-forward backtest the API serves on that held-out tail — base model vs
 fine-tuned vs the classical baselines — and prints the verdict. On the ETTh2
 demo panel, 200 CPU steps (under a minute) cut MAE versus the base model by
@@ -234,8 +243,12 @@ Moreira–Muir weight `vol_target / forecast_vol` capped at `max_leverage`.
 
 ```json
 {"series": [{"name": "cpu", "values": ["..."]}], "model": "starter-small",
- "context": 96, "block": 24, "threshold": 2.0, "timestamps": ["..."], "include_scores": false}
+ "context": 96, "block": 24, "threshold": 2.0, "min_band": 0.0,
+ "timestamps": ["..."], "include_scores": false}
 ```
+
+`min_band` is the least distance from the median to a band edge, in the units
+of the series; it applies to every series in the request.
 
 Returns, per series, `n_scored`, `n_flagged` and the flagged points
 (`index`, `timestamp`, `value`, `expected`, `lower`, `upper`, `score`,

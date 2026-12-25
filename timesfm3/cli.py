@@ -209,12 +209,12 @@ def cmd_anomalies(args) -> int:
     entry = registry.get(args.model)
     results = []
     for name, x in zip(table.names, table.values):
-        rep = detect_anomalies(entry, x, args.context, args.block, args.threshold)
+        rep = detect_anomalies(entry, x, args.context, args.block, args.threshold, args.min_band)
         results.append((name, rep, rep.anomalies(x, table.timestamps)))
     if args.json:
         print(json.dumps({
             "model": entry.name, "context": args.context, "block": args.block,
-            "threshold": args.threshold,
+            "threshold": args.threshold, "min_band": args.min_band,
             "series": [{"name": n, "n_scored": int(np.isfinite(r.scores).sum()),
                         "n_flagged": int(r.flagged.sum()), "anomalies": a}
                        for n, r, a in results],
@@ -395,6 +395,9 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--context", type=int, default=96)
     a.add_argument("--block", type=int, default=24)
     a.add_argument("--threshold", type=float, default=2.0)
+    a.add_argument("--min-band", type=float, default=0.0,
+                   help="Least distance from the median to a band edge, in the units of the data, "
+                   "e.g. the sensor's resolution (default: 0, the model's own band).")
     a.add_argument("--json", action="store_true")
     _add_model_args(a)
     a.set_defaults(func=cmd_anomalies)

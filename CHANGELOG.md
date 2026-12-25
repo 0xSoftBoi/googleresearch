@@ -53,9 +53,27 @@
   and maps the forecast back: 2.183 in every one of those units. The service and
   the CLI no longer cut input to float32 before that step, and the browser port
   does the same. Ordinary-scale forecasts move by at most 2.3e-6 of the series'
-  standard deviation, constant series keep their narrow bands, and training is
-  unchanged. Results are now float64. Series whose standard deviation is under
-  0.1% of `1 + |mean|` get different, narrower bands than before.
+  standard deviation (4.6e-6 with history beyond the 2048-step limit), constant
+  series keep their narrow bands, and pre-training is unchanged. Results are now
+  float64. Series whose standard deviation is under 0.1% of `1 + |mean|` get
+  different, narrower bands than before.
+- **Fix.** `finetune` trained on raw float32 values, so the same floor flattened
+  small-unit data there. It now scales each series in float64 with statistics
+  from its training region, and is reproducible from `seed`: the fine-tuned
+  model's held-out MAE on the demo panel is 2.482 at ×1, ×1e-5 and +10,000,
+  where it was 2.482, 2.795 and 2.545.
+- **Changed: anomaly flags on nearly constant series.** Flags now follow the
+  series' own spread at any level. Noise of 1e-3 around 100 gets the 27 flags in
+  504 steps that the same noise around 0 always got; it used to get none, and so
+  did a sensor that sits on 20.00 with a few readings of 20.01 (now 26). If such
+  moves do not matter, set the new `min_band` (`--min-band`, and a field of
+  `/v1/anomalies`, on the edge too) to the smallest one that does; with 0.01
+  both are back to none. It is 0 by default, which keeps flags unit-free.
+- Finite values beyond float32's range count as missing again, in Python and in
+  the browser, instead of setting the scale. In a constant context, rounding
+  error reaches the network as exact zeros.
+- `ModelEntry.forecast` passes a forecast option on only if it is on, and raises
+  a clear error if the forecaster behind the entry does not take it.
 - **Options**, off by default: `detrend`, `symmetric`, `nonnegative` and
   `interpolate` on `TimesFM3Forecaster.forecast` and as `timesfm3 forecast`
   flags. Detrending cut MAE on synthetic trends (0.543 to 0.283 at 24 steps) and

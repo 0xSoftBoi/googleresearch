@@ -495,7 +495,8 @@ def create_app(
             for name, x in zip(_names(req.series, "series"), series):
                 try:
                     rep = await run_in_threadpool(
-                        detect_anomalies, entry, x, req.context, req.block, req.threshold
+                        detect_anomalies, entry, x, req.context, req.block, req.threshold,
+                        req.min_band,
                     )
                 except ValueError as e:
                     raise HTTPException(status_code=400, detail=str(e))
@@ -513,7 +514,7 @@ def create_app(
                 out.append(item)
             return schemas.AnomalyResponse(
                 model=entry.name, context=req.context, block=req.block,
-                threshold=req.threshold, series=out, latency_ms=timer.ms,
+                threshold=req.threshold, min_band=req.min_band, series=out, latency_ms=timer.ms,
             )
 
     if x402 is not None:

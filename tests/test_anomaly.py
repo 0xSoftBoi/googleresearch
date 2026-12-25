@@ -29,6 +29,24 @@ def test_detect_anomalies_flags_planted_points(registry, spiky):
     assert by_idx[250]["lower"] <= by_idx[250]["expected"] <= by_idx[250]["upper"]
 
 
+def test_flags_are_unit_free_unless_min_band_is_set(registry):
+    e, rng = registry.get("tiny"), np.random.default_rng(0)
+    z = rng.normal(size=400)
+    z[300] += 40
+    ref = detect_anomalies(e, z, 96, 32)
+    np.testing.assert_array_equal(detect_anomalies(e, 100 + 1e-3 * z, 96, 32).flagged, ref.flagged)
+
+    # A sensor with two digits: one step of its resolution is not an anomaly.
+    x = np.where(rng.random(400) < 0.05, 20.01, 20.0)
+    x[300] = 20.5
+    assert detect_anomalies(e, x, 96, 32).flagged.sum() > 1
+    rep = detect_anomalies(e, x, 96, 32, min_band=0.01)
+    assert np.flatnonzero(rep.flagged).tolist() == [300]
+    assert (rep.upper - rep.expected)[96:].min() >= 0.01 * (1 - 1e-6)
+    with pytest.raises(ValueError, match="min_band"):
+        detect_anomalies(e, x, min_band=-1.0)
+
+
 def test_detect_anomalies_validation(registry):
     e = registry.get("ewma")
     with pytest.raises(ValueError):
@@ -63,6 +81,9 @@ def test_anomaly_endpoint(registry, spiky):
 
     lean = c.post("/v1/anomalies", json={**body, "include_scores": False}).json()["series"][0]
     assert lean["scores"] is None
+    wide = c.post("/v1/anomalies", json={**body, "min_band": 100.0}).json()
+    assert wide["min_band"] == 100.0 and wide["series"][0]["n_flagged"] == 0
+    assert c.post("/v1/anomalies", json={**body, "min_band": -1}).status_code == 422
     assert c.post("/v1/anomalies", json={**body, "model": "ghost"}).status_code == 404
     assert c.post("/v1/anomalies", json={**body, "timestamps": ["x"]}).status_code == 400
     assert c.post("/v1/anomalies", json={**body, "context": 1000}).status_code == 400
