@@ -2,7 +2,8 @@
 
 Runs cloudflare/public/js/forecast.js under Node on the same inputs the
 Python registry / backtest see and compares point forecasts, quantile bands,
-and the backtest report.  Skipped when Node is not installed.
+and the backtest report, and cloudflare/public/js/timesfm3-onnx.js against
+TimesFM3Forecaster on the bundled starter.  Skipped when Node is not installed.
 """
 
 import json
@@ -89,3 +90,73 @@ let input=''; process.stdin.on('data',d=>input+=d); process.stdin.on('end',async
             assert j["ci_low"] == pytest.approx(s["ci_low"], rel=0.05)
             assert j["ci_high"] == pytest.approx(s["ci_high"], rel=0.05)
             assert j["verdict"] == s["verdict"]
+
+
+def test_anomaly_scores_match(panel):
+    from timesfm3.anomaly import detect_anomalies
+
+    entry = ModelRegistry.from_env(include_bundled=False).get("last-value")
+    x = panel[1]
+    got = _run_js(f"""
+import * as F from './{JS}';
+let input=''; process.stdin.on('data',d=>input+=d); process.stdin.on('end',async()=>{{
+  const x=JSON.parse(input), out=[];
+  const fn=async(c,h)=>{{const r=F.forecastClassical('last-value',[c],h);return {{point:r.point[0],quantiles:r.quantiles[0]}};}};
+  for (const b of [0,2]) out.push((await F.detectAnomalies(fn,x,96,24,1,b)).scores);
+  console.log(JSON.stringify(out));
+}});""", [None if not np.isfinite(v) else float(v) for v in x])
+    for scores, min_band in zip(got, (0, 2)):
+        ref = detect_anomalies(entry, x, 96, 24, 1, min_band=min_band).scores
+        np.testing.assert_allclose(np.array(scores, dtype=float), ref, rtol=1e-5, atol=1e-5)
+
+
+def test_browser_scale_of_a_noisy_constant():
+    from timesfm3.scaling import SeriesScale
+
+    x = 7 * (1 + np.finfo(float).eps * np.random.default_rng(0).integers(-2, 3, 200))
+    x[50] = 7 * (1 + 40 * np.finfo(float).eps)
+    got = _run_js("""
+import { fitScale } from './cloudflare/public/js/timesfm3-onnx.js';
+let input=''; process.stdin.on('data',d=>input+=d); process.stdin.on('end',()=>console.log(JSON.stringify(fitScale(JSON.parse(input)))));
+""", x.tolist())
+    ref = SeriesScale.fit(x)
+    assert (got["center"], got["scale"]) == pytest.approx((ref.center, ref.scale), rel=1e-14)
+    assert np.abs(x - got["center"]).max() <= got["noise"] < 1e-12
+
+
+@pytest.mark.parametrize("scale, shift", [(1.0, 0.0), (1e-5, 0.0), (1.0, 1e5)])
+def test_browser_forecaster_matches(scale, shift):
+    """Same numbers as the Python forecaster, also far from unit scale."""
+    from timesfm3 import TimesFM3Forecaster
+
+    rng = np.random.default_rng(6)
+    t = np.arange(600)
+    x = np.stack([
+        3 * np.sin(2 * np.pi * t / 24) + rng.normal(0, 0.4, len(t)),
+        np.cumsum(rng.normal(0, 0.3, len(t))),
+        np.sin(2 * np.pi * t / 24),
+        np.full(len(t), 2.0),
+    ]) * scale + shift
+    x[0, 50:60] = np.nan
+    x[0, 70] = 1.79e308  # beyond float32: missing in both
+    x[3] *= 1 + np.finfo(float).eps * rng.integers(-2, 3, len(t))
+    context, horizon = 300, 300  # rolls once: one pass is 256 steps
+    past, future = x[:, :context], x[2:, : context + horizon]
+    f = TimesFM3Forecaster.from_checkpoint("timesfm3/assets/starter-small.pt", device="cpu")
+    ref = f.forecast(list(past[[0, 3]]), horizon, [past[1]], list(future))
+    as_json = lambda rows: [[None if np.isnan(v) else float(v) for v in r] for r in rows]
+    got = _run_js("""
+import fs from 'node:fs';
+import * as ort from './cloudflare/public/vendor/ort/ort.wasm.min.mjs';
+import { TimesFM3Browser } from './cloudflare/public/js/timesfm3-onnx.js';
+let input=''; process.stdin.on('data',d=>input+=d); process.stdin.on('end',async()=>{
+  const base='cloudflare/public/models/starter-small';
+  ort.env.wasm.numThreads=1;
+  const session=await ort.InferenceSession.create(fs.readFileSync(base+'.onnx'),{executionProviders:['wasm']});
+  const model=new TimesFM3Browser(ort,session,JSON.parse(fs.readFileSync(base+'.json','utf8')));
+  console.log(JSON.stringify(await model.forecast(JSON.parse(input))));
+});""", {"targets": as_json(past[[0, 3]]), "pastCovariates": as_json(past[[1]]),
+         "futureCovariates": as_json(future), "horizon": horizon})
+    for i, unit in enumerate((3 * scale, 1e-3 * (1 + abs(2 * scale + shift)))):
+        np.testing.assert_allclose(got["point"][i], ref.point[i], rtol=0, atol=2e-3 * unit)
+        np.testing.assert_allclose(got["quantiles"][i], ref.quantiles[i], rtol=0, atol=2e-3 * unit)

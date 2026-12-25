@@ -1,7 +1,7 @@
 """``timesfm3`` command-line interface.
 
     timesfm3 serve [--port 8000] [--checkpoint PATH ...] [--api-key KEY]
-    timesfm3 forecast data.csv --horizon 24 [--model NAME] [--output out.csv]
+    timesfm3 forecast data.csv --horizon 24 [--model NAME] [--output out.csv] [--detrend ...]
     timesfm3 backtest data.csv --context 256 --horizon 24 [--models a,b]
         [--future-covariates promo,holiday --ablate-covariates]
     timesfm3 models [--checkpoint PATH ...]
@@ -24,6 +24,15 @@ import sys
 import numpy as np
 
 from . import __version__
+
+
+#: Switches of TimesFM3Forecaster.forecast offered by ``timesfm3 forecast``.
+FORECAST_OPTIONS = {
+    "detrend": "Forecast around a linear trend where one dominates the context.",
+    "symmetric": "Average with the negated forecast of the negated series (2x compute).",
+    "nonnegative": "Clamp at zero where the context is nonnegative.",
+    "interpolate": "Fill gaps between observations linearly instead of masking them.",
+}
 
 
 def _registry(args, include_bundled: bool = True):
@@ -89,7 +98,8 @@ def cmd_forecast(args) -> int:
         names, values = table.names, table.values
     registry = _registry(args)
     entry = registry.get(args.model)
-    result = entry.forecast([v for v in values], args.horizon)
+    options = {k: True for k in FORECAST_OPTIONS if getattr(args, k)}
+    result = entry.forecast([v for v in values], args.horizon, **options)
     stamps = None
     if table.timestamps:
         step = parse_freq(args.freq) if args.freq else infer_step(table.timestamps)
@@ -199,12 +209,12 @@ def cmd_anomalies(args) -> int:
     entry = registry.get(args.model)
     results = []
     for name, x in zip(table.names, table.values):
-        rep = detect_anomalies(entry, x, args.context, args.block, args.threshold)
+        rep = detect_anomalies(entry, x, args.context, args.block, args.threshold, args.min_band)
         results.append((name, rep, rep.anomalies(x, table.timestamps)))
     if args.json:
         print(json.dumps({
             "model": entry.name, "context": args.context, "block": args.block,
-            "threshold": args.threshold,
+            "threshold": args.threshold, "min_band": args.min_band,
             "series": [{"name": n, "n_scored": int(np.isfinite(r.scores).sum()),
                         "n_flagged": int(r.flagged.sum()), "anomalies": a}
                        for n, r, a in results],
@@ -350,6 +360,8 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--freq", default=None, help="Output timestamp step (e.g. 1h, D).")
     f.add_argument("--output", "-o", default=None, help="Write here (.csv or .json); default stdout.")
     f.add_argument("--format", choices=["csv", "json"], default="csv")
+    for option, text in FORECAST_OPTIONS.items():
+        f.add_argument(f"--{option}", action="store_true", help=f"TimesFM-3 only. {text}")
     _add_model_args(f)
     f.set_defaults(func=cmd_forecast)
 
@@ -383,6 +395,9 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--context", type=int, default=96)
     a.add_argument("--block", type=int, default=24)
     a.add_argument("--threshold", type=float, default=2.0)
+    a.add_argument("--min-band", type=float, default=0.0,
+                   help="Least distance from the median to a band edge, in the units of the data, "
+                   "e.g. the sensor's resolution (default: 0, the model's own band).")
     a.add_argument("--json", action="store_true")
     _add_model_args(a)
     a.set_defaults(func=cmd_anomalies)

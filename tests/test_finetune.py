@@ -70,6 +70,32 @@ def test_finetune_writes_package_and_evaluates(base_ckpt, panel, tmp_path):
                  context_patches=2, horizon_patches=1, device="cpu", verbose=False)
 
 
+def test_finetune_follows_a_change_of_units(base_ckpt, panel, tmp_path):
+    """Same held-out scores in any units, and no weight depends on the tail."""
+    def run(values, evaluate=True):
+        out = str(tmp_path / "units.pt")
+        rep = finetune(values, base_ckpt, out, name="ft", steps=4, batch_size=4, lr=1e-3,
+                       context_patches=2, horizon_patches=1, eval_windows=3, device="cpu",
+                       verbose=False, evaluate=evaluate)
+        return rep, torch.load(out, weights_only=False)["model"]
+
+    ref, weights = run(panel)
+    loss = {s["model"]: s["mean_loss"] for s in ref.evaluation["scores"]}
+    assert loss["ft"] != loss["base"]
+    for scale, shift in ((1e-5, 0), (1, 1e4)):
+        rep, _ = run(panel * scale + shift)
+        moved = {s["model"]: s["mean_loss"] / scale for s in rep.evaluation["scores"]}
+        assert moved["ft"] == pytest.approx(loss["ft"], rel=1e-3)
+        assert rep.best_val_loss == pytest.approx(ref.best_val_loss, rel=1e-3)
+
+    # Rescaling only the held-out tail must leave the validation loss, which
+    # is unit-free, and hence the chosen weights as they were.
+    tail = panel.copy()
+    tail[:, 960:] = tail[:, 960:] * 3 + 7
+    _, other = run(tail, evaluate=False)
+    assert all(torch.allclose(weights[k].float(), other[k].float(), atol=1e-3) for k in weights)
+
+
 def test_finetune_cli(base_ckpt, panel, tmp_path, capsys):
     p = tmp_path / "panel.csv"
     p.write_text("a,b\n" + "\n".join(f"{x:.4f},{y:.4f}" for x, y in panel.T) + "\n")

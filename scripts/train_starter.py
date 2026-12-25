@@ -4,8 +4,8 @@ The recipe is the one from ``notebooks/timesfm3_real_data.ipynb``: the
 ``small`` config (~5M parameters) pre-trained on a real corpus (ETTh1,
 ETTm1, ETTm2, daily exchange rates -- ``bash data/download.sh`` fetches
 them) mixed 70/30 with the synthetic generator, with calendar covariates
-and role randomization.  ETTh2 is never seen, so ``timesfm3 backtest`` on
-it is a genuine zero-shot number.
+and role randomization.  ETTm2 is ETTh2 at 15-minute steps, so only the last
+20% of ETTh2 is unseen (docs/VERIFICATION.md section 21).
 
 The result is packaged as a half-precision checkpoint with provenance
 metadata so it is small enough to ship inside the repository / image.
@@ -101,7 +101,7 @@ def main() -> None:
             "best_val_loss": float(best_val),
             "train_minutes": float(minutes),
             "corpus": [s.name for s in sources],
-            "holdout": ["ETTh2"],
+            "holdout": ["ETTh2 (last 20% of dates; ETTm2 covers the rest)"],
         },
     )
     print(f"packaged starter checkpoint -> {args.out}")

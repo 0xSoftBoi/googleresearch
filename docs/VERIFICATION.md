@@ -30,7 +30,7 @@ wrote the documents; where a figure could not be re-derived it is marked.
 | Claim | Verdict | Evidence |
 |---|---|---|
 | `starter-small.pt` is the `small` config, ≈5.2 M parameters, trained 6000 steps, batch 16, on ETTh1/ETTm1/ETTm2/exchange, holdout ETTh2 | REPRODUCED | Checkpoint `meta` block (also in `cloudflare/public/models/starter-small.json`): `num_parameters 5191808`, `training_steps 6000`, `batch_size 16`, `corpus [ETTh1, ETTm1, ETTm2, exchange]`, `holdout [ETTh2]`, `best_val_loss 45.12`, `train_minutes 26.0`, created `2026-09-01T23:28:44Z`. Instantiating `TimesFM3Config.small()` gives 5.19 M parameters. |
-| The dashboard sample panel is the ETTh2 tail (so the demo is zero-shot) | REPRODUCED | `timesfm3/serving/static/sample.csv` is byte-for-byte the last 2000 rows of `data/raw/ETTh2.csv` (same dates, max abs value diff 0.0). |
+| The dashboard sample panel is the ETTh2 tail (~~so the demo is zero-shot~~, withdrawn in §21) | REPRODUCED | `timesfm3/serving/static/sample.csv` is byte-for-byte the last 2000 rows of `data/raw/ETTh2.csv` (same dates, max abs value diff 0.0). |
 | Model-card table: ETTh2, 7 series, context 256, horizon 24, 20 windows — starter 2.183 / 0.881 / [0.751, 1.008] / p 0.085 / 78% / 140 (33) / no difference; ewma 2.309 / 0.931 / better; ar4 2.432; ar1 2.448; last-value 2.479; drift 2.488; ctx-mean 2.555 | REPRODUCED | `timesfm3 backtest timesfm3/serving/static/sample.csv --context 256 --horizon 24 --windows 20` — every cell identical. 70 s wall. |
 | "tiny/small/base ≈ 1 M / 5.2 M / 334 M parameters; base = 20 layers, dim 1280, 16 heads" | REPRODUCED (with a caveat, §5) | Instantiated: tiny 0.97 M, small 5.19 M, base 334.08 M; 20 / 1280 / 16. |
 | Fine-tune: "200 CPU steps (under a minute) cut MAE 2.3% versus the base model" on the ETTh2 demo panel | NOT REPRODUCED (direction yes, size no) | `timesfm3 finetune timesfm3/serving/static/sample.csv --steps 200 --periods 24,168`: 0.8 min, fine-tuned MAE 2.823 vs base 2.855 = **−1.1%**, verdict vs last-value "no difference"; AR(4) 2.471 ("better") beat both on that tail. Same seed (`seed=0`), different torch build. Doc now reports the range and the AR(4) result. |
@@ -43,7 +43,7 @@ wrote the documents; where a figure could not be re-derived it is marked.
 | Claim | Verdict | Evidence |
 |---|---|---|
 | Notebook was actually executed: 5.2 M params, 25 min on CPU | REPRODUCED (provenance) | Cell execution metadata: training cell ran 03:39:03 → 04:04:02 UTC on 2026-09-01 (25.0 min, printed `wall time: 25.0 min`); git commits `bc6dfe5` (03:39) and `faebb3b` (04:04) bracket it. Execution counts are sequential 1–8. |
-| Scaled-MAE table: ETTh1 +cal 0.66 / 1.10 / 0.73; ETTh1 no-cal 0.81; ETTh2 zero-shot +cal 0.76 / 1.06 / 0.92; no-cal 0.87; calendar ≈13%; calibration gap 0.064 | REPRODUCED (from stored outputs) | Cell outputs contain exactly 0.659 / 1.097 / 0.734, 0.807, 0.760 / 1.061 / 0.921, 0.872, "+12.9% improvement", "0.064". The notebook itself was **not** re-executed (25 min of training whose checkpoint is not shipped); the bundled starter uses the identical recipe and its ETTh2 backtest reproduced (§1). |
+| Scaled-MAE table: ETTh1 +cal 0.66 / 1.10 / 0.73; ETTh1 no-cal 0.81; ETTh2 ~~zero-shot~~ (withdrawn in §21) +cal 0.76 / 1.06 / 0.92; no-cal 0.87; calendar ≈13% on ETTh2; calibration gap 0.064 | REPRODUCED (from stored outputs) | Cell outputs contain exactly 0.659 / 1.097 / 0.734, 0.807, 0.760 / 1.061 / 0.921, 0.872, "+12.9% improvement", "0.064". The notebook itself was **not** re-executed (25 min of training whose checkpoint is not shipped); the bundled starter uses the identical recipe and its ETTh2 backtest reproduced (§1). |
 
 ## 3. Hedge-fund applications (`docs/HEDGE_FUND_APPLICATIONS.md`, README)
 
@@ -746,6 +746,217 @@ The whole table above took about 20 min.
 Unchanged by this work: the §9 ETTh2 backtest (no covariates) re-ran to the
 same figures (starter-small 2.183 / 0.881 [0.751, 1.008]). The CLI only
 changed its header ("7 target series") and column width.
+
+## 20. Scale invariance, forecast options, and claims about the released model (2026-12-25)
+
+**How this was run.** First with the bundled ONNX export of `starter-small`
+(onnxruntime 1.29.0, numpy 2.5.3, Python 3.13) standing in for the torch
+network; the tables below are from that run. Then with the torch checkpoint
+(torch 2.16.0, Python 3.12) and the command below. Every row of the tables
+came out the same, except 8.531 for 8.529 at +100,000.
+
+```bash
+python scripts/eval_forecaster_options.py     # all tables in this section
+```
+
+### Scale and shift
+
+ETTh2 tail (`timesfm3/serving/static/sample.csv`), 7 series one at a time,
+context 256, horizon 24, 20 windows. Errors are mapped back to the original
+units, so a forecaster that follows a change of units repeats one row. "Raw
+values" is the network applied to the unscaled input, which is what the
+forecaster did before.
+
+| Input | Raw values: MAE (80% band coverage) | Forecaster now |
+|---|---|---|
+| original | 2.183 (0.70) | 2.183 (0.70) |
+| ×1e-3 | 2.187 (0.72) | 2.183 (0.70) |
+| ×1e-4 | 2.674 (0.95) | 2.183 (0.70) |
+| ×1e-5 | 8.531 (1.00) | 2.183 (0.70) |
+| +10,000 | 2.674 (0.95) | 2.183 (0.70) |
+| +100,000 | 8.529 (1.00) | 2.183 (0.70) |
+
+2.183 is the model-card figure (§1), so that table stands.
+
+Old against new forecaster at ordinary scale, with gaps, past and known-future
+covariates and rolling horizons (contexts 100–1500, horizons 24–400): largest
+difference in any point or quantile 2.3e-6 context standard deviations. With
+history beyond the 2048-step limit: 4.6e-6. Constant series, series that vary
+by one rounding step, a single observation and all-missing input keep their old
+bands to within 2.6e-5 of the band width. The browser port against the Python
+forecaster (Node 22, vendored onnxruntime-web, horizon 300, both covariate
+kinds): 3.2e-6 standard deviations at ×1, ×1e-5 and +100,000; the old port was
+off by 40 at the last two. These checks used local harness scripts that are not
+in the repo; `tests/test_registry.py` and `tests/test_js_parity.py` cover the
+same properties.
+
+### Options
+
+Each option alone against the default. "ETTh2 tail" is the held-out panel. **All
+other sets are synthetic**, generated by the script (40 series each, seed 7),
+because the repo ships no other real series: trends with a daily season and
+noise, Gaussian random walks, and low seasonal Poisson counts. They show what
+each option does; they are not evidence about anyone's real data. SE is over
+windows for ETTh2 and over series for synthetic sets, without correction for the
+number of comparisons. n is series × windows.
+
+| Option | Data | H | n | MAE off | on | Difference (SE) | Coverage off | on |
+|---|---|---|---|---|---|---|---|---|
+| detrend | ETTh2 tail | 24 | 140 | 2.183 | 2.183 | 0 (never triggers) | 0.70 | 0.70 |
+| detrend | trends | 24 | 800 | 0.543 | 0.283 | −0.260 (0.049) | 0.86 | 0.96 |
+| detrend | trends | 192 | 360 | 2.778 | 1.002 | −1.775 (0.314) | 0.53 | 0.81 |
+| detrend | random walks | 24 | 800 | 3.606 | 3.750 | +0.144 (0.035) | 0.70 | 0.61 |
+| detrend | random walks | 192 | 360 | 10.120 | 10.767 | +0.647 (0.264) | 0.49 | 0.40 |
+| symmetric | ETTh2 tail | 24 | 140 | 2.183 | 2.173 | −0.010 (0.016) | 0.70 | 0.71 |
+| symmetric | ETTh2 tail | 192 | 63 | 3.144 | 3.057 | −0.087 (0.057) | 0.78 | 0.79 |
+| symmetric | trends | 24 | 800 | 0.543 | 0.534 | −0.009 (0.014) | 0.86 | 0.84 |
+| symmetric | trends | 192 | 360 | 2.778 | 2.730 | −0.048 (0.036) | 0.53 | 0.55 |
+| symmetric | random walks | 24 | 800 | 3.606 | 3.557 | −0.049 (0.025) | 0.70 | 0.72 |
+| symmetric | random walks | 192 | 360 | 10.120 | 9.998 | −0.122 (0.040) | 0.49 | 0.49 |
+| symmetric | counts | 24 | 800 | 0.804 | 0.807 | +0.003 (0.002) | 0.83 | 0.83 |
+| nonnegative | counts | 24 | 800 | 0.804 | 0.802 | −0.002 (0.001) | 0.83 | 0.83 |
+| nonnegative | random walks | 24 | 800 | 3.606 | 3.607 | +0.001 (0.001) | 0.70 | 0.70 |
+| interpolate | ETTh2, 10% missing | 24 | 140 | 2.221 | 2.195 | −0.026 (0.021) | 0.73 | 0.70 |
+| interpolate | ETTh2, 30% missing | 24 | 140 | 2.336 | 2.295 | −0.041 (0.033) | 0.78 | 0.68 |
+| interpolate | ETTh2, ~20% in runs of 12 | 24 | 140 | 2.237 | 2.272 | +0.036 (0.029) | 0.75 | 0.66 |
+| interpolate | trends, 30% missing | 24 | 800 | 0.828 | 0.765 | −0.063 (0.007) | 0.84 | 0.75 |
+| interpolate | counts, 30% missing | 24 | 800 | 0.874 | 0.828 | −0.046 (0.007) | 0.88 | 0.81 |
+| interpolate | counts, ~20% in runs of 12 | 24 | 800 | 0.861 | 0.879 | +0.019 (0.004) | 0.86 | 0.78 |
+
+The script prints the remaining rows and the pinball losses. None of the four
+earns a place as a default. Detrending depends on whether the trend is real:
+large gains on built-in trends, worse on random walks. Symmetric averaging is
+small and mostly in the right direction at twice the compute. The clamp barely
+moves MAE but lowers pinball loss on counts (0.628 to 0.607 at H = 24, 0.741 to
+0.702 at H = 192). Interpolation helps with scattered gaps, hurts on two of
+three sets with 12-step gaps, and always narrows the bands, which are too
+narrow on ETTh2 already.
+
+### Fine-tuning
+
+Fine-tuning used to train on raw float32 values, where the floor still
+flattened small-unit data that the forecaster scales first. It now scales each
+series in float64 with the mean and standard deviation of its training region.
+On the demo panel, held-out MAE divided by the unit (last 400 steps, context
+256, horizon 64, 2 windows for each of 7 series):
+
+```bash
+python - <<'EOF'
+import random
+import numpy as np
+from timesfm3.finetune import finetune
+from timesfm3.tabular import read_series_csv
+x = np.asarray(read_series_csv("timesfm3/serving/static/sample.csv").values)
+for a, b in ((1, 0), (1e-5, 0), (1, 1e4)):
+    random.seed(0)  # the version before did not seed this itself
+    r = finetune(a * x + b, "timesfm3/assets/starter-small.pt", "/tmp/ft.pt",
+                 steps=40, batch_size=8, device="cpu", verbose=False)
+    print(a, b, *(f"{s['model']} {s['mean_loss'] / a:.3f}"
+                  for s in r.evaluation["scores"] if s["model"] in ("base", "finetuned")))
+EOF
+```
+
+| Input | Base | Fine-tuned, before (`041f52a`) | Fine-tuned, now |
+|---|---|---|---|
+| original | 2.855 | 2.482 | 2.482 |
+| ×1e-5 | 2.855 | 2.795 | 2.482 |
+| +10,000 | 2.855 | 2.545 | 2.482 |
+
+This shows that units no longer matter, not how much fine-tuning helps: it is
+one seed and 14 windows, and the step whose weights are kept is chosen by
+validation loss on windows from the same held-out tail.
+
+### Known limits
+
+- Anomaly flags on nearly constant series went up, because bands follow the
+  series' own spread. The starter with default settings, 504 scored steps, seed
+  0 (before is `bde4266`, which has no `min_band`):
+
+  | Series | Before | Now | Now, `min_band=0.01` |
+  |---|---|---|---|
+  | standard normal noise | 27 | 27 | 27 |
+  | the same noise ×1e-3, +100 | 0 | 27 | 0 |
+  | 20.00, with 5% of readings at 20.01 | 0 | 26 | 0 |
+
+  The first two rows are one series in two units, so equal counts are right, and
+  the old 0 came from the floor. Whether such moves matter is for the user to
+  say, with `min_band`.
+
+  ```bash
+  python - <<'EOF'
+  import numpy as np
+  from timesfm3.anomaly import detect_anomalies
+  from timesfm3.serving.registry import ModelRegistry
+  e = ModelRegistry.from_env().get("starter-small")
+  g = np.random.default_rng(0)
+  z = g.normal(size=600)
+  s = np.where(g.random(600) < .05, 20.01, 20.0)
+  for x in (z, 100 + 1e-3 * z, s):
+      print([int(detect_anomalies(e, x, min_band=b).flagged.sum()) for b in (0, .01)])
+  EOF
+  ```
+- A constant series still has bands of about `1e-3 * (1 + |level|)`, so it does
+  not follow a change of units. "Constant" means a standard deviation within 16
+  rounding errors of the level: 3.6e-15 of it for float64 input, 1.9e-6 for
+  float32.
+- Just above that limit bands follow the series' own spread. A series at 7.75
+  with noise of 1e-4 had a mean band width of 0.013 and now has 0.00019.
+- A known-future covariate that hardly moves in the context and jumps in the
+  horizon now reaches the network as a larger value than before. Not measured.
+- The starter was trained with the floor in place, and pre-training still uses
+  it. Fine-tuning scales first (above) but once per series, not per window: a
+  window that varies by less than about 1e-3 of its series' overall spread is
+  still flattened in training.
+
+### Claims about the released model
+
+Checked against `google-research/timesfm` at `ea457bd` (`src/timesfm3/torch`)
+and `config.json` of `google/timesfm-3.0-pytorch`, both read on 2026-12-25.
+These supersede the matching rows of §5.
+
+| Statement in our docs | Verdict | Source |
+|---|---|---|
+| Base config "matches the released TimesFM-3 dimensions" | FIXED | 20 layers, 1280, 16 heads and 32-step patches match. FFN is 1280 wide, not 3840, and each layer holds both attentions (`config.json`; `transformer.py`, `MixingTransformer`). |
+| The parameter gap is in "embedding/head details" | FIXED | Counted from the layer shapes: 330,710,976 released, 334,075,520 here. The layers differ; the totals are close by coincidence. |
+| Layers alternate between the two attentions (as a description of the released model) | FIXED | Every released layer runs both. The blog says the two "alternate for several layers". |
+| Pre-norm, SiLU | FIXED (now a listed deviation) | Pre- and post-norm, ReLU. |
+| Learned mask and role embeddings | FIXED (now a listed deviation) | Neither exists (`model.py`, `_preprocess`). |
+| Every masked token emits its own patch | FIXED | Tokens emit the next 64 steps; the first forecast comes from the last context token (`model.py`, `decode`). |
+| A point (mean) forecast beside 9 quantiles | FIXED | Quantiles only; the point forecast is the median (`timesfm3_forecaster.py`). |
+| Statistics come only from the observed context | FIXED | Over the horizon they include the model's own median forecasts (`cpm_revin_refine.py`). |
+| No stated context limit | FIXED | True of the blog and model card; the code sets 15,360 (`_MAX_CONTEXT_LENGTH`). |
+| "334 M-parameter TimesFM-3" for the released model | FIXED | 330.7 M. |
+
+Wrong about this repo, also fixed: "point MSE" (Huber with delta 5,
+`timesfm3/loss.py`); "128 steps per single-pass decode" for the starter (256,
+`max_horizon_len` in `cloudflare/public/models/starter-small.json`); "no
+pre-trained weights are included" and "ships only the synthetic side" (a starter
+checkpoint and a real-data pipeline are included).
+
+## 21. Erratum: ETTh2 was not an unseen dataset for the starter (found 2026-12-25)
+
+**What was wrong.** README, `docs/PRODUCT.md`, the landing page and the
+checkpoint notes said the bundled starter never saw ETTh2, and called its ETTh2
+numbers zero-shot. The starter trained on the first 80% of ETTm2. ETTh2 and
+ETTm2 are the same telemetry at hourly and 15-minute steps:
+
+```bash
+bash data/download.sh
+python -c "
+import numpy as np
+r = lambda n: np.loadtxt(f'data/raw/{n}.csv', delimiter=',', skiprows=1, usecols=range(1, 8))
+h, m = r('ETTh2'), r('ETTm2')
+print(h.shape, m.shape, np.abs(m[::4] - h).max())"
+# (17420, 7) (69680, 7) 7.105427357601002e-15
+```
+
+**What it changes.** No number changes. Every reported ETTh2 figure uses the last
+20% of the dates (the notebook samples from step 13,936, and
+`static/sample.csv` starts at 15,420), which no training window reached. The
+label changes: those are results on unseen *dates* of series the model had
+trained on, not on an unseen dataset. The comparison with Chronos on the same
+panel (§9) was therefore tilted towards the starter, which lost it anyway. The
+stored notebook and the checkpoint's `meta` still carry the old wording.
 
 ---
 

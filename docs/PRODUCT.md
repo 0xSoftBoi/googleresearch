@@ -76,6 +76,14 @@ timesfm3 forecast data.csv --horizon 24 --format json --model ewma
 CSV layout: one row per time step, one column per series, optional leading
 timestamp column and header. Empty cells are missing values.
 
+TimesFM-3 models take four switches, all off by default: `--detrend` (forecast
+around a linear trend where one dominates the context), `--symmetric` (average
+with the negated forecast of the negated series, twice the compute),
+`--nonnegative` (clamp at zero where the context is nonnegative) and
+`--interpolate` (fill gaps between observations instead of masking them).
+Detrending helps on trending series and hurts on random walks, such as prices.
+`python scripts/eval_forecaster_options.py` measures each one.
+
 ### Find anomalies
 
 ```bash
@@ -90,6 +98,14 @@ flat, so the two score the same spike differently. The
 suite's `tests/test_anomaly.py` pins the behaviour on a random walk with two
 planted ±8 spikes: both flagged, at most a handful of false alarms.
 
+A TimesFM-3 band follows the series' own spread, whatever its level or units.
+On a series that hardly moves, such as a sensor that reads 20.00 with an
+occasional 20.01, the band is therefore very narrow and tiny moves are flagged.
+If those do not matter to you, pass `--min-band` with the smallest move that
+does, in the units of the data (here `--min-band 0.01`): no band edge is then
+closer to the median than that, and a point is flagged only if it is more than
+threshold × min-band away. The default is 0, the model's own band.
+
 ### Fine-tune on your data and prove it helped
 
 ```bash
@@ -97,7 +113,8 @@ timesfm3 finetune sales.csv --out sales-v1.pt --name sales-v1 --steps 300 --peri
 ```
 
 Starts from the bundled checkpoint, trains on the first 80% of your panel,
-validates on the last 20%, packages the result, then runs the same
+validates on the last 20%, packages the result (each series is scaled with the
+mean and spread of its first 80%, so units do not matter), then runs the same
 walk-forward backtest the API serves on that held-out tail — base model vs
 fine-tuned vs the classical baselines — and prints the verdict. On the ETTh2
 demo panel, 200 CPU steps (under a minute) cut MAE versus the base model by
@@ -226,8 +243,12 @@ Moreira–Muir weight `vol_target / forecast_vol` capped at `max_leverage`.
 
 ```json
 {"series": [{"name": "cpu", "values": ["..."]}], "model": "starter-small",
- "context": 96, "block": 24, "threshold": 2.0, "timestamps": ["..."], "include_scores": false}
+ "context": 96, "block": 24, "threshold": 2.0, "min_band": 0.0,
+ "timestamps": ["..."], "include_scores": false}
 ```
+
+`min_band` is the least distance from the median to a band edge, in the units
+of the series; it applies to every series in the request.
 
 Returns, per series, `n_scored`, `n_flagged` and the flagged points
 (`index`, `timestamp`, `value`, `expected`, `lower`, `upper`, `score`,
@@ -261,8 +282,10 @@ steps forecast); a demo panel for the dashboard.
 `small` TimesFM-3 config (≈5.2 M parameters) pre-trained by
 `scripts/train_starter.py` on ETTh1, ETTm1, ETTm2 and daily exchange rates
 mixed 70/30 with the synthetic corpus, with calendar covariates and role
-randomization. ETTh2 was never seen; the dashboard's sample data is the
-ETTh2 tail, so what you see there is a genuine zero-shot forecast.
+randomization. The dashboard's sample data is the tail of ETTh2, on dates no
+training window reached. It is **not** a dataset the model never saw: ETTm2 is
+the same telemetry at 15-minute steps, and its first 80% was in the corpus
+([`VERIFICATION.md`](VERIFICATION.md) §21).
 
 Measured on ETTh2 (7 series, context 256, horizon 24, 20 non-overlapping
 windows per series, MAE ratio vs last-value; `timesfm3 backtest`):
@@ -543,7 +566,7 @@ client.backtest([history], context=256, horizon=24)
 ## Limits, stated plainly
 
 - The starter model is a small CPU-trained checkpoint, not the released
-  334 M-parameter TimesFM-3. On the held-out benchmark above it has the
+  330.7 M-parameter TimesFM-3. On the held-out benchmark above it has the
   lowest error but not a statistically significant edge over EWMA at 5%;
   it is a working default, not a substitute for a model trained on your
   domain — which is exactly what the backtest endpoint is there to measure.

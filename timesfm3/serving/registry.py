@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import glob
+import inspect
 import os
 from collections.abc import Sequence
 
@@ -27,6 +28,7 @@ import numpy as np
 
 from ..baselines import AR, Baseline, ContextMean, Drift, EWMA, LastValue
 from ..forecaster import ForecastResult
+from ..scaling import as_float_array
 
 DEFAULT_QUANTILES: tuple[float, ...] = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 
@@ -126,13 +128,32 @@ class ModelEntry:
         horizon: int,
         past_covariates: Sequence[np.ndarray] = (),
         future_covariates: Sequence[np.ndarray] = (),
+        **options: bool,
     ) -> ForecastResult:
+        """``options`` are the switches of :meth:`TimesFM3Forecaster.forecast`.
+
+        A switch that is on and that the model behind this entry does not take
+        is a ValueError; one that is off is not passed on.
+        """
+        options = {k: v for k, v in options.items() if v}
+        if options:
+            takes = (
+                inspect.signature(self._forecaster.forecast).parameters  # type: ignore[attr-defined]
+                if self._forecaster is not None else {}
+            )
+            if not any(p.kind is p.VAR_KEYWORD for p in takes.values()):
+                unknown = [k for k in options if k not in takes]
+                if unknown:
+                    raise ValueError(
+                        f"{', '.join(unknown)}: only for TimesFM-3 models, not {self.name}."
+                    )
         if self._forecaster is not None:
             return self._forecaster.forecast(  # type: ignore[attr-defined]
-                targets=[np.asarray(t, dtype=np.float32) for t in targets],
+                targets=[as_float_array(t) for t in targets],
                 horizon=horizon,
-                past_covariates=[np.asarray(c, dtype=np.float32) for c in past_covariates],
-                future_covariates=[np.asarray(c, dtype=np.float32) for c in future_covariates],
+                past_covariates=[as_float_array(c) for c in past_covariates],
+                future_covariates=[as_float_array(c) for c in future_covariates],
+                **options,
             )
         assert self._baseline is not None
         if horizon <= 0:
@@ -234,7 +255,10 @@ class ModelRegistry:
         (see :mod:`timesfm3.serving.adapters`) — the contract is the same
         either way, so a competitor's checkpoint is a thin adapter, not a fork
         of the serving stack. ``kind`` is metadata only (reported by
-        ``GET /v1/models``); it does not change dispatch.
+        ``GET /v1/models``); it does not change dispatch. The switches of
+        :meth:`TimesFM3Forecaster.forecast` (``detrend``, ...) reach any
+        forecaster whose ``forecast`` accepts them; for others, turning one on
+        is a ValueError.
         """
         params = sum(p.numel() for p in forecaster.model.parameters())
         entry = ModelEntry(

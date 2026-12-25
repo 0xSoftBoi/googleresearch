@@ -1,9 +1,14 @@
 """Per-time-series reversible normalization.
 
-Input series can have vastly different scales, so TimesFM-3 normalizes each
-time series individually before patching and embedding, and maps forecasts
-back to the original scale afterwards. Statistics are computed only from the
-observed context region (never from masked horizon positions or padding).
+Input series can have vastly different scales, so each time series is
+normalized individually before patching and embedding, and forecasts are mapped
+back to the original scale afterwards. Statistics are computed once, only from
+the observed context region (never from masked horizon positions or padding).
+The released TimesFM-3 differs: its statistics run patch by patch and, over the
+horizon, include its own median forecasts.
+
+The scale floor below is absolute, so this alone does not follow a change of
+units; the forecaster scales its input first (:mod:`timesfm3.scaling`).
 """
 
 from __future__ import annotations

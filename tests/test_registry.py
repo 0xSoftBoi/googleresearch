@@ -6,6 +6,7 @@ import torch
 
 from timesfm3 import TimesFM3Config, TimesFM3Model
 from timesfm3.checkpoint import package_checkpoint
+from timesfm3.scaling import SeriesScale
 from timesfm3.serving.registry import CLASSICAL, ModelRegistry, empirical_quantiles
 
 
@@ -104,3 +105,93 @@ def test_add_checkpoint_keeps_a_foreign_forecaster_default(tmp_path):
     assert reg.default == "foreign"
     reg.add_checkpoint(str(tmp_path / "ckpt.pt"), name="ckpt2", device="cpu", make_default=True)
     assert reg.default == "ckpt2"
+
+
+@pytest.fixture(scope="module")
+def panel():
+    """Targets with a gap, a past and a known-future covariate; 150 steps roll once."""
+    rng = np.random.default_rng(3)
+    t = np.arange(350)
+    a = 3 * np.sin(2 * np.pi * t / 24) + rng.normal(0, 0.3, len(t))
+    b = np.cumsum(rng.normal(size=len(t)))
+    known = np.cos(2 * np.pi * t / 24)
+    a[40:45] = np.nan
+    known[[20, 210]] = np.nan
+    return [a[:200], b[:200]], [b[:200] ** 2], [known]
+
+
+def _run(f, panel, scale=1.0, shift=0.0, **options):
+    targets, past, future = [[x * scale + shift for x in group] for group in panel]
+    r = f.forecast(targets, 150, past, future, **options)
+    return np.concatenate([r.point[..., None], r.quantiles], axis=-1)
+
+
+@pytest.mark.parametrize("options", [{}, {"detrend": True, "symmetric": True, "interpolate": True}])
+@pytest.mark.parametrize("scale, shift", [(1e-3, 0), (1e-5, 0), (1e-12, 0), (1, 1e5), (1e6, -1e9)])
+def test_forecast_follows_a_change_of_units(tiny_forecaster, panel, scale, shift, options):
+    base = _run(tiny_forecaster, panel, **options)
+    moved = _run(tiny_forecaster, panel, scale, shift, **options)
+    np.testing.assert_allclose((moved - shift) / scale, base, rtol=0, atol=1e-3)
+
+
+def test_scaling_leaves_ordinary_and_constant_series_alone(tiny_forecaster, seasonal):
+    """One pass on the raw values is what the forecaster returned before it scaled."""
+    noise = 5 + 1e-15 * np.random.default_rng(0).integers(-1, 2, 96)
+    for x, atol in ((seasonal[:96], 1e-4), (np.full(96, 5.0), 1e-5), (noise, 1e-5)):
+        point, quantiles = tiny_forecaster._forecast_chunk([x], 1, [], 24)
+        r = tiny_forecaster.forecast([x], 24)
+        np.testing.assert_allclose(r.point, point, rtol=0, atol=atol)
+        np.testing.assert_allclose(r.quantiles, np.sort(quantiles, axis=-1), rtol=0, atol=atol)
+
+
+def test_noisy_constant_reaches_the_network_as_a_constant(tiny_forecaster):
+    rng = np.random.default_rng(0)
+    for dtype in (np.float64, np.float32):
+        x = (7.0 * (1 + np.finfo(dtype).eps * rng.integers(-2, 3, 200))).astype(dtype)
+        x[50] = 7.0 * (1 + 40 * np.finfo(dtype).eps)  # past 16 eps, still a constant context
+        assert len(np.unique(x)) > 2
+        m = SeriesScale.fit(x)
+        assert not m.apply(x, -199).any()
+        assert m.apply(np.array([7.0, 7.5]), 1).tolist() == [0, pytest.approx(0.5 / 8, rel=1e-4)]
+
+
+def test_values_beyond_float32_count_as_missing(tiny_forecaster, seasonal):
+    bad, gap = seasonal.copy(), seasonal.copy()
+    bad[[50, 60]], gap[[50, 60]] = (1.79e308, -1e39), np.nan
+    np.testing.assert_array_equal(
+        tiny_forecaster.forecast([bad], 24).quantiles, tiny_forecaster.forecast([gap], 24).quantiles
+    )
+
+
+def test_options_and_foreign_forecasters(tiny_forecaster, seasonal):
+    class Foreign:
+        model = tiny_forecaster.model
+
+        def forecast(self, targets, horizon, past_covariates=(), future_covariates=()):
+            return tiny_forecaster.forecast(targets, horizon)
+
+    entry = ModelRegistry().add_forecaster("foreign", Foreign())
+    assert entry.forecast([seasonal], 4, detrend=False).point.shape == (1, 4)
+    with pytest.raises(ValueError, match="detrend: only for TimesFM-3 models, not foreign"):
+        entry.forecast([seasonal], 4, detrend=True, symmetric=False)
+
+
+def test_forecast_options(tiny_forecaster, registry, panel, seasonal):
+    f, default = tiny_forecaster, _run(tiny_forecaster, panel)
+    names = ("detrend", "symmetric", "nonnegative", "interpolate")
+    np.testing.assert_array_equal(_run(f, panel, **dict.fromkeys(names, False)), default)
+    # Nothing to detrend, no gap, negative history: still the same numbers.
+    x = [seasonal - 10]
+    same = f.forecast(x, 24, detrend=True, nonnegative=True, interpolate=True)
+    np.testing.assert_array_equal(same.quantiles, f.forecast(x, 24).quantiles)
+
+    line = f.forecast([5 + 2.0 * np.arange(200)], 150, detrend=True)
+    np.testing.assert_allclose(line.point[0], 5 + 2.0 * np.arange(200, 350), atol=2.0)
+    up, down = (f.forecast([s * seasonal], 150, symmetric=True) for s in (1, -1))
+    np.testing.assert_allclose(up.quantiles, -down.quantiles[..., ::-1], atol=1e-3)
+    counts = [np.maximum(seasonal - 12, 0)]
+    clamped = f.forecast(counts, 150, nonnegative=True)
+    np.testing.assert_array_equal(clamped.quantiles, np.maximum(f.forecast(counts, 150).quantiles, 0))
+    assert not np.array_equal(_run(f, panel, interpolate=True), default)
+    with pytest.raises(ValueError, match="only for TimesFM-3"):
+        registry.get("ewma").forecast([seasonal], 4, detrend=True)
