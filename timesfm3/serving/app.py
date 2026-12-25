@@ -423,12 +423,14 @@ def create_app(
             if n_series > max_series:
                 raise HTTPException(status_code=413, detail=f"At most {max_series} series.")
             series = [_to_array(s) for s in req.series]
-            runs = len(set(names))
-            if req.ablate_covariates and (req.past_covariates or req.future_covariates):
-                # each covariate-capable model is also run once without them
-                runs += sum(1 for m in set(names) if m in registry
-                            and registry.get(m).supports_covariates)
-            charge(key, len(series) * req.windows * req.horizon * runs, response)
+            try:
+                runs = _backtest_runs(
+                    registry, names, bool(req.past_covariates or req.future_covariates),
+                    req.ablate_covariates,
+                )
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            charge(key, len(series) * req.windows * req.horizon * len(runs), response)
             try:
                 report = await run_in_threadpool(
                     run_backtest, registry, series, req.context, req.horizon,
@@ -539,6 +541,31 @@ def _nocov_base(registry: ModelRegistry, name: str) -> str | None:
     return base if base in registry else None
 
 
+def _backtest_runs(
+    registry: ModelRegistry, models: list[str], has_cov: bool, ablate_covariates: bool
+) -> dict[str, tuple[str, bool]]:
+    """The distinct rows a backtest scores: display name -> (registry name,
+    pass covariates?). The API also bills one run per entry."""
+    runs: dict[str, tuple[str, bool]] = {}
+    for m in models:
+        base = _nocov_base(registry, m)
+        if base is not None:  # explicit "<model>-nocov", e.g. as the reference
+            runs[m] = (base, False)
+            continue
+        uses = has_cov and registry.get(m).supports_covariates
+        runs[m] = (m, uses)
+        if uses and ablate_covariates:
+            nocov = f"{m}{NOCOV_SUFFIX}"
+            if nocov in registry:
+                raise ValueError(
+                    f"Cannot ablate covariates for {m!r}: {nocov!r} is itself a "
+                    "registered model, so the two rows would share a name. "
+                    "Register it under another name."
+                )
+            runs[nocov] = (m, False)
+    return runs
+
+
 def run_backtest(
     registry: ModelRegistry,
     series: list[np.ndarray],
@@ -580,17 +607,7 @@ def run_backtest(
                 "With covariates, every target and covariate must have the same "
                 f"number of steps; got lengths {sorted(n_steps)}."
             )
-    # display name -> (registry name, pass covariates?)
-    runs: dict[str, tuple[str, bool]] = {}
-    for m in models:
-        base = _nocov_base(registry, m)
-        if base is not None:  # explicit "<model>-nocov", e.g. as the reference
-            runs[m] = (base, False)
-            continue
-        uses = has_cov and registry.get(m).supports_covariates
-        runs[m] = (m, uses)
-        if uses and ablate_covariates:
-            runs[f"{m}{NOCOV_SUFFIX}"] = (m, False)
+    runs = _backtest_runs(registry, models, has_cov, ablate_covariates)
     span = context + horizon
     losses: dict[str, list[float]] = {m: [] for m in runs}
     groups: list[int] = []

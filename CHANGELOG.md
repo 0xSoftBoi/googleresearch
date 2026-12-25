@@ -17,10 +17,13 @@
   the per-window covariates, the rest are scored univariately on the same
   windows; `--ablate-covariates` adds `<model>-nocov` rows, and
   `<model>-nocov` works as `--reference`. Scores carry `used_covariates`.
+  A column listed twice across the three flags (a target that is also a
+  covariate leaks the answer) is an error, as is ablating `<model>` when
+  `<model>-nocov` is itself registered. `/v1/backtest` bills one run per row.
 - `scripts/epf_covariate_panel.py` writes the EPF day-ahead electricity
   panels (price + published load / generation forecasts) as backtest CSVs.
 - Measured (ledger §18, EPF DE/NP/BE/PJM, 364 origins each, horizon 24):
-  covariates cut Chronos-2's MAE by 12–40% and the starter's by 4–9%, all
+  covariates cut Chronos-2's MAE by 11–40% and the starter's by 4–9%, all
   significant; Chronos-2 with covariates is at 0.44–0.64× the starter's MAE,
   and Chronos-2 without covariates still beats the starter with them.
 

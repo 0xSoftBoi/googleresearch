@@ -137,9 +137,18 @@ def cmd_backtest(args) -> int:
         return [table.names.index(c) for c in names]
 
     past_idx, future_idx = columns(args.past_covariates), columns(args.future_covariates)
-    target_idx = columns(args.targets) or [
-        i for i in range(table.num_series) if i not in past_idx + future_idx
-    ]
+    target_idx = columns(args.targets)
+    listed = target_idx + past_idx + future_idx
+    repeated = sorted({table.names[i] for i in listed if listed.count(i) > 1})
+    if repeated:
+        # a target that is also a covariate would show the model the answer
+        raise ValueError(f"column(s) {repeated} listed more than once across "
+                         "--targets, --past-covariates and --future-covariates")
+    if not target_idx:
+        target_idx = [i for i in range(table.num_series) if i not in listed]
+    if not target_idx:
+        raise ValueError(f"no target columns left in {args.input}: "
+                         "every column is a covariate")
     report = run_backtest(
         registry, [table.values[i] for i in target_idx], args.context, args.horizon, models,
         args.reference, args.windows, args.metric, args.overlap,
@@ -363,7 +372,8 @@ def build_parser() -> argparse.ArgumentParser:
                    "over context + horizon (use only for genuinely known-ahead features).")
     b.add_argument("--ablate-covariates", action="store_true",
                    help="Also score every covariate-capable model without covariates "
-                   "('<model>-nocov'); '<model>-nocov' also works in --models/--reference.")
+                   "('<model>-nocov'); '<model>-nocov' also works in --models/--reference. "
+                   "Each added row joins the Holm family, so adjusted p-values can rise.")
     _add_model_args(b)
     b.set_defaults(func=cmd_backtest)
 
