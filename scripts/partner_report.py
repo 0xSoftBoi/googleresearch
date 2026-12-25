@@ -17,11 +17,9 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import html
-import inspect
 import json
 import math
 import os
-import re
 import sys
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -56,18 +54,6 @@ def load_series(paths: list[str]) -> tuple[list, list[dict]]:
         files.append(entry)
         series.extend(v for v in table.values)
     return series, files
-
-
-def _bootstrap_resamples() -> int | None:
-    """The resample count ``run_backtest`` passes to the bootstrap, read from
-    its source so the method text cannot drift from the code."""
-    try:
-        from timesfm3.serving.app import run_backtest
-
-        m = re.search(r"resamples\s*=\s*(\d+)", inspect.getsource(run_backtest))
-        return int(m.group(1)) if m else None
-    except (OSError, TypeError):
-        return None
 
 
 def _clean(x):
@@ -191,7 +177,6 @@ def build_report(args, registry, series, files) -> dict:
         },
         "method": {
             "ci": "cluster_bootstrap_by_series" if len(series) > 1 else "paired_bootstrap_by_window",
-            "bootstrap_resamples": _bootstrap_resamples(),
             "hac_lags": max(1, int(round(n ** (1.0 / 3.0)))) if n >= 2 else None,
             "windows_scored": n,
         },
@@ -369,12 +354,10 @@ def render_html(report: dict) -> str:
     )
 
     n_series = data["num_series"]
-    resamples = method["bootstrap_resamples"]
-    rs = f"{resamples:,} " if resamples else ""
     if method["ci"] == "cluster_bootstrap_by_series":
         ci_text = (
             f"The 95% interval for each ratio is a percentile <em>cluster</em> bootstrap: "
-            f"each of the {rs}resamples draws whole series (all {n_series} of them, with "
+            f"each resample draws whole series (all {n_series} of them, with "
             f"replacement), keeps every window of each drawn series, and recomputes "
             f"mean {_e(metric)} of the model divided by mean {_e(metric)} of {_e(ref)} on the "
             f"same windows. The 2.5th and 97.5th percentiles of those ratios are the interval. "
@@ -382,8 +365,8 @@ def render_html(report: dict) -> str:
             f"inside each draw.")
     else:
         ci_text = (
-            f"The 95% interval for each ratio is a percentile paired bootstrap: each of the "
-            f"{rs}resamples draws windows with replacement (the model's and {_e(ref)}'s "
+            f"The 95% interval for each ratio is a percentile paired bootstrap: each "
+            f"resample draws windows with replacement (the model's and {_e(ref)}'s "
             f"errors on a window stay paired) and recomputes mean {_e(metric)} of the model "
             f"divided by mean {_e(metric)} of {_e(ref)}. The 2.5th and 97.5th percentiles are "
             f"the interval. With a single series it treats windows as independent, which "
