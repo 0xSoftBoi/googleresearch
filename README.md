@@ -75,12 +75,12 @@ supports:
 | Component | Blog description | Where |
 |---|---|---|
 | Patching | Contiguous points grouped into patches of **32 time steps** | `timesfm3/embedding.py` |
-| Normalization | Per-time-series (reversible) normalization from context statistics | `timesfm3/normalization.py` |
+| Normalization | Per-time-series (reversible) normalization from context statistics; the forecaster first z-normalizes in float64 so that forecasts follow a change of units | `timesfm3/normalization.py`, `timesfm3/scaling.py` |
 | Token construction | Standard series: one token per patch. Future-known covariates: **lookahead** — the current patch is concatenated with future patches so the model can peek at upcoming known signals | `timesfm3/embedding.py` |
-| Alternating attention | A 2D grid of tokens (series × time). **Temporal attention** is strictly causal within each series; **cross-variate attention** lets a token attend to every other series at the same time step | `timesfm3/attention.py`, `timesfm3/blocks.py` |
+| Alternating attention | A 2D grid of tokens (series × time). **Temporal attention** is strictly causal within each series; **cross-variate attention** lets a token attend to every other series at the same time step. Layers alternate here; every released layer does both | `timesfm3/attention.py`, `timesfm3/blocks.py` |
 | Decoding | **Contiguous Patch Masking**: target and past-only covariate patches are masked over the horizon while past–future covariates remain visible, and the whole horizon is produced in one forward pass. Horizons beyond the single-pass maximum roll forward chunk by chunk | `timesfm3/model.py`, `timesfm3/forecaster.py` |
-| Output | **9 quantiles (q10 … q90, median at index 4)** plus a point forecast for every target at every horizon step, with optional quantile-crossing repair | `timesfm3/model.py`, `timesfm3/forecaster.py` |
-| Scale | Base config matches the released TimesFM-3 dimensions — 20 layers, model dim 1280, 16 heads (per Google's model card) — at ≈334 M parameters as configured here (Google states "330 million" / "0.3B"; the difference is in embedding/head details this code does not know). `small` and `tiny` configs included for experimentation | `timesfm3/configuration.py` |
+| Output | **9 quantiles (q10 … q90, median at index 4)** plus a point forecast for every target at every horizon step, with optional quantile-crossing repair. The point forecast is a separate output here; the released model returns the median | `timesfm3/model.py`, `timesfm3/forecaster.py` |
+| Scale | Base config shares the released model's 20 layers, model dim 1280 and 16 heads, at ≈334 M parameters against 330.7 M. The totals are close by coincidence: the layers differ (wider FFN here, a second attention per layer there). `small` and `tiny` configs included for experimentation | `timesfm3/configuration.py` |
 
 A detailed walkthrough of the token grid, attention layout, and known
 deviations from the released model lives in [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -91,6 +91,7 @@ deviations from the released model lives in [ARCHITECTURE.md](ARCHITECTURE.md).
 timesfm3/
   configuration.py   # model / training hyper-parameters (base ≈ 334M params)
   normalization.py   # per-series reversible normalization (context statistics)
+  scaling.py         # float64 z-normalization, detrending, gap filling around the model
   embedding.py       # patching, residual-MLP patch embedding, lookahead tokens
   attention.py       # multi-head attention with rotary embeddings (temporal)
   blocks.py          # alternating temporal / cross-variate transformer layers
@@ -117,6 +118,7 @@ timesfm3/
   assets/            # bundled starter checkpoint
 scripts/
   train_starter.py        # reproduces the bundled starter model
+  eval_forecaster_options.py  # scale invariance and forecast options, measured
 cloudflare/
   src/index.js            # Hono Worker: official @x402/hono paywall, Privacy Pass, rate limit, static assets
   src/privacy-pass.js     # Privacy Pass issuer + origin (RFC 9578) via @cloudflare/privacypass-ts, D1 nullifiers
@@ -397,7 +399,7 @@ On real ETTh1 data — never seen in training — the model transfers well
 enough to beat the last-value baseline, though 1M parameters of
 synthetic-only pretraining does not yet beat a daily seasonal-naive on
 strongly daily-periodic data; the released model's zero-shot quality comes
-from its >1T-point corpus and 334× larger capacity.
+from its >1T-point corpus and ≈340× larger capacity.
 
 ![Demo forecast](docs/forecast_demo.png)
 
@@ -407,6 +409,7 @@ continues the seasonal phase, anticipates the covariate-driven peak, and
 the q10–q90 band widens with lead time.
 
 This is an independent re-implementation of the publicly described
-architecture; no pre-trained weights are included, and the released
+architecture. It includes a small self-trained starter checkpoint
+(`timesfm3/assets/`) and none of Google's weights: the released
 TimesFM-3 checkpoint (which carries its own non-commercial license) is a
 separate artifact from this code.

@@ -76,6 +76,14 @@ timesfm3 forecast data.csv --horizon 24 --format json --model ewma
 CSV layout: one row per time step, one column per series, optional leading
 timestamp column and header. Empty cells are missing values.
 
+TimesFM-3 models take four switches, all off by default: `--detrend` (forecast
+around a linear trend where one dominates the context), `--symmetric` (average
+with the negated forecast of the negated series, twice the compute),
+`--nonnegative` (clamp at zero where the context is nonnegative) and
+`--interpolate` (fill gaps between observations instead of masking them).
+Detrending helps on trending series and hurts on random walks, such as prices.
+`python scripts/eval_forecaster_options.py` measures each one.
+
 ### Find anomalies
 
 ```bash
@@ -505,7 +513,7 @@ client.backtest([history], context=256, horizon=24)
 ## Limits, stated plainly
 
 - The starter model is a small CPU-trained checkpoint, not the released
-  334 M-parameter TimesFM-3. On the held-out benchmark above it has the
+  330.7 M-parameter TimesFM-3. On the held-out benchmark above it has the
   lowest error but not a statistically significant edge over EWMA at 5%;
   it is a working default, not a substitute for a model trained on your
   domain — which is exactly what the backtest endpoint is there to measure.

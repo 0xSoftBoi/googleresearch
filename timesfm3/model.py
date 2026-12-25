@@ -5,8 +5,9 @@ the context and the horizon. Over the horizon region, target and past-only
 covariate patches are masked (their values hidden and replaced by a learned
 mask embedding), while past-future covariate patches remain visible so that
 known future signals (holidays, scheduled events, ...) can steer the
-forecast. The entire horizon is generated in a single forward pass — every
-masked patch position directly emits its own patch of predictions.
+forecast. The entire horizon is generated in a single forward pass — here every
+masked patch position directly emits its own patch of predictions (the released
+model's tokens emit the next 64 steps; see ARCHITECTURE.md).
 
 For each target series and each horizon time step the model predicts a point
 forecast plus 9 quantiles (10th to 90th percentile).
