@@ -4,7 +4,8 @@
 4-vCPU CPU-only container (torch 2.14.0+cpu, Python 3.11). Sections 9–16
 were measured on 2026-11-21 (torch 2.15.0, Python 3.13) and section 17 on
 2026-11-27 (torch 2.15.0+cpu, Python 3.11); section 18 on 2026-11-30
-(torch 2.15.0+cpu, Python 3.13); each names its own commands. Every measured number in
+(torch 2.15.0+cpu, Python 3.13); each names its own commands. Section 19
+is a pre-registration that has not been run. Every measured number in
 `README.md`, `docs/PRODUCT.md`, `docs/HEDGE_FUND_APPLICATIONS.md` and
 `docs/BUSINESS.md` was re-run from the commands below, and every external
 citation was re-fetched and read. Verdicts:*
@@ -749,6 +750,133 @@ changed its header ("7 target series") and column width.
 
 ---
 
+## 19. Pre-registration: Chronos-2 covariates outside its evaluation set (written 2026-12-25, before any run)
+
+**Result: not run yet.** This project has scored no model or baseline on this
+data. This section and the code are committed before the run; the commit that adds
+the result must come after it.
+
+**Update, 2026-12-25, still before the run.** `starter-small` and a new model
+have since been scored on NORD, SUD and SICI for another question (§22, in a
+separate pull request). Chronos-2 has not been scored on this data, and nothing
+in the protocol below changed.
+
+**Why.** §18 measured the gain on EPF, which is in fev-bench, the benchmark
+Chronos-2's authors report, and EPF-DE is their covariate showcase. §18 says
+not to read it as a neutral draw. This repeats the measurement on a panel that
+is in none of the lists below.
+
+**Data.** Hourly day-ahead prices for six Italian market zones, 2015-01-01 to
+2019-08-31 (40,896 hours per zone), with each zone's demand and wind forecast.
+Source: [PefCodeBench](https://github.com/bruale/PefCodeBench) at commit
+`cf89a89239d18f02eaed279d97e7d279cb637045`, the repository of Brusaferri et
+al., Applied Energy 398 (2025) 126412. The repository is Apache-2.0. GME's and
+Terna's own terms for the underlying market data were not checked, so the data
+is downloaded, not redistributed here. `scripts/italy_covariate_panel.py` pins
+the SHA-256 of each source file and of each CSV it writes.
+
+**Why it is outside the evaluation set.** Italian zonal prices are not listed
+in fev-bench, GIFT-Eval, Chronos Benchmark I or II, or the Chronos-2
+training-data table (arXiv 2510.15821, Table 6), which has no electricity-price
+set. Limits of that claim:
+- Absence from the published lists cannot rule out undisclosed training data.
+- It is still day-ahead electricity prices, like EPF: a new market, not a new
+  domain.
+- PriceFM, a later dataset that includes Italian zones for 2022–2026, comes
+  with Chronos-2 results from its own authors. That is evaluation of the same
+  market in other years, not training.
+
+**Are the covariates known at the forecast origin?** Golia, Grossi and
+Pelagatti (Forecasting 5(1), 2023), the data source the benchmark cites,
+describe them as "one-day-ahead predicted demand" (GME) and "one-day-ahead
+predicted wind generation" (Terna). **Gap:** no source gives the publication
+hour. EU Regulation 543/2013 requires load forecasts at least two hours before
+day-ahead gate closure and wind forecasts by 18:00 Brussels time the day before,
+so both should exist before a midnight origin. That is inferred from the rule,
+not from file timestamps. Wind may postdate the noon auction, may be revised
+intraday, and the files do not say which version they hold. Demand has the
+firmer timing claim, hence the demand-only arm. As in §18, the origin is
+midnight, not auction time: this is not a test of bidding into the auction.
+
+**What has already been looked at.** Data quality and correlations, including
+over the test year, were checked when choosing the dataset; no forecast was
+scored. In the last 364 days price–demand correlation is 0.36 to 0.55, and
+price–wind is −0.35 in SUD, −0.30 in SICI and near zero in NORD (0.06) and CNOR
+(0.05), where there is little wind. There are no missing values or hours. Every
+day has 24 rows, so clock-change days were normalised upstream by an
+undocumented method. The wind forecast for 2019-07-03, inside the test year,
+repeats the previous day and looks like a gap fill; it is kept.
+
+**Zone coupling.** Zones often clear at one price. In the last 364 days CSUD
+and SARD are identical in 98% of hours and NORD and CNOR in 90%, against 32–62%
+for pairs among NORD, SUD and SICI. So the primary panel is NORD, SUD, SICI;
+CNOR, CSUD and SARD are secondary. The zones are not independent samples, and
+intervals are clustered by day.
+
+**Protocol** (§18's, unchanged): context 512, horizon 24, the last 364 days as
+non-overlapping midnight origins (2018-09-02 to 2019-08-31), MAE per window,
+zero-shot. Models: `chronos-2` (`amazon/chronos-2`), `starter-small`, `ewma`,
+`last-value`. The first two run with demand + wind (plain name), demand only
+(`-demand`, new here) and neither (`-nocov`). Each zone is forecast on its own
+from its own covariates. The torch, chronos-forecasting and transformers
+versions are §18's; Python is 3.12, not 3.13. The Hub commit of the
+weights is resolved at run time and recorded; §18 did not record one, so only
+the parameter count (119,477,664) can be compared with it.
+
+**Statistics** (`timesfm3.evaluation`, 1,000 resamples, seed 0, as in §18).
+Pooled losses are averaged over the three primary zones for each day, giving 364
+daily values per arm. Resampling days then moves all three zones together, which
+is a bootstrap clustered by day, and the HAC Diebold–Mariano test runs on one
+time-ordered series.
+
+- **Primary comparison (one test):** `chronos-2` vs `chronos-2-nocov`, pooled
+  over NORD, SUD, SICI.
+- **Secondary, pooled (Holm across six):** `chronos-2-demand` vs
+  `chronos-2-nocov`; `chronos-2` vs `chronos-2-demand`; `starter-small` vs
+  `starter-small-nocov`; `chronos-2` vs `starter-small`; `chronos-2-nocov` vs
+  `starter-small`; `chronos-2` vs `last-value`.
+- **Secondary, by zone (Holm across six):** the primary comparison in each zone.
+
+**What counts.** The MAE ratio is with-covariates over without.
+- **Better:** ratio below 1, the 95% interval by day excludes 1, and p < 0.05
+  (Holm-adjusted in the secondary families).
+- **Worse:** the same, with the ratio above 1.
+- **No difference shown:** anything else. That is not evidence of equality; the
+  interval says how large a gain or loss remains possible.
+
+A second interval resamples 7-day blocks, since losses on neighbouring days may
+be correlated. It does not change the verdict, but if it includes 1 where the
+daily interval does not, the result is reported as not robust to that. §18's
+four ratios (0.605 to 0.885) are context, not a threshold. Only the primary
+comparison answers the question; a secondary result cannot replace it.
+
+If demand + wind helps but demand alone does not, the gain rests on the
+covariate with the weaker timing evidence and will be described that way. Only
+flat baselines are included, as in §18, so nothing here shows that a model beats
+a seasonal rule such as yesterday's prices.
+
+**Publication.** The first complete run is the result and is added here
+whichever way it comes out, with its JSON. If a bug forces a rerun, both results
+and the reason are published.
+
+```bash
+docker run --rm python:3.12 bash -c '
+  git clone --depth 1 -b claude/italy-covariate-benchmark \
+    https://github.com/0xSoftBoi/googleresearch /work &&
+  bash /work/scripts/italy_covariate_job.sh'
+```
+
+or, with `.[serve,chronos,test]` installed:
+
+```bash
+python scripts/italy_covariate_panel.py          # data/italy/<ZONE>.csv
+python scripts/italy_covariate_benchmark.py      # results/italy_covariates.json + tables; resumable
+```
+
+**Result: not run yet.**
+
+---
+
 ## How to re-run this audit
 
 ```bash
@@ -772,4 +900,5 @@ python examples/hedge_fund/train_vol_model_v2.py test --candidate data/vol/v2b.p
 TIMESFM3_CHRONOS_MODELS="chronos-bolt-tiny=amazon/chronos-bolt-tiny,chronos-bolt-small=amazon/chronos-bolt-small,chronos-2=amazon/chronos-2" \
   timesfm3 backtest timesfm3/serving/static/sample.csv --context 256 --horizon 24 --windows 20
 python scripts/epf_covariate_panel.py                     # §18: EPF panels, then the §18 loop
+bash scripts/italy_covariate_job.sh                       # §19: installs, runs and prints the Italian benchmark (not run yet)
 ```
