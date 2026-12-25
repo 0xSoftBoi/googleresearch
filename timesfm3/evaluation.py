@@ -12,7 +12,9 @@ needs:
   masquerade as independent draws.
 - :func:`paired_bootstrap` -- a cluster (block) bootstrap that resamples whole
   *groups* (e.g. markets) rather than individual windows, so within-group
-  dependence is preserved in the resampling.
+  dependence is preserved in the resampling; or, opt-in, a circular block
+  bootstrap over a single time-ordered series, so serial dependence from
+  overlapping multi-step targets is preserved too.
 - :func:`holm` -- Holm-Bonferroni, because testing every channel and reporting
   the one that won is a multiple-comparisons problem.
 - :func:`effective_sample_size` -- how many independent observations a
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import numbers
 
 import numpy as np
 
@@ -135,6 +138,29 @@ def effective_sample_size(x: np.ndarray, max_lag: int | None = None) -> float:
     return float(n / (1.0 + 2.0 * total))
 
 
+def _resolve_block_length(block_length: int | str, n: int) -> int:
+    """Validate ``block_length`` and turn ``"auto"`` into a concrete length."""
+    if isinstance(block_length, str):
+        if block_length != "auto":
+            raise ValueError(
+                f"block_length must be a positive integer or 'auto', got {block_length!r}"
+            )
+        # Same n^(1/3) rate as the HAC lag rule in newey_west_variance.
+        return max(1, int(round(n ** (1.0 / 3.0))))
+    if isinstance(block_length, bool) or not isinstance(block_length, numbers.Integral):
+        raise ValueError(
+            f"block_length must be a positive integer or 'auto', got {block_length!r}"
+        )
+    length = int(block_length)
+    if length < 1:
+        raise ValueError(f"block_length must be at least 1, got {length}")
+    if length > n:
+        raise ValueError(
+            f"block_length {length} exceeds the {n} usable (finite, paired) observations"
+        )
+    return length
+
+
 def paired_bootstrap(
     loss_a: np.ndarray,
     loss_b: np.ndarray,
@@ -142,13 +168,55 @@ def paired_bootstrap(
     *,
     resamples: int = 2000,
     seed: int = 0,
+    block_length: int | str | None = None,
 ) -> tuple[float, float, float]:
     """Bootstrap CI for the ratio ``mean(loss_a) / mean(loss_b)``.
 
-    When ``groups`` is given, whole groups are resampled with replacement (a
-    cluster bootstrap), which preserves dependence between windows drawn from
-    the same market. Returns ``(ratio, ci_low, ci_high)`` at 95%.
+    Returns ``(ratio, ci_low, ci_high)`` at 95%. The pairs ``(loss_a[i],
+    loss_b[i])`` are always resampled together. How indices are drawn depends
+    on the arguments:
+
+    - Default (``groups=None, block_length=None``): an ordinary iid paired
+      bootstrap over individual observations. This is unchanged from earlier
+      versions and gives bit-identical results for a given ``seed``.
+    - ``groups`` given: whole groups are resampled with replacement (a cluster
+      bootstrap), which preserves dependence between windows drawn from the
+      same market.
+    - ``block_length`` given: a circular block bootstrap (Politis & Romano,
+      1992) over the arrays *in the order given*, which must be time order.
+      Each resample joins ``ceil(n / block_length)`` blocks of
+      ``block_length`` consecutive observations, each starting at a uniformly
+      drawn index and wrapping past the end, then trims to ``n``. Use it when
+      losses are serially correlated, e.g. consecutive h-step-ahead forecasts
+      whose targets overlap; the iid default understates the CI width there.
+      ``block_length=1`` reduces exactly to the iid default (same draws for
+      the same seed). For h-step overlapping targets choose a length of at
+      least ``h``.
+
+      ``block_length="auto"`` uses ``max(1, round(n ** (1/3)))``, the same
+      rate as the Newey-West lag rule used by :func:`diebold_mariano`, where
+      ``n`` counts the finite pairs. It knows nothing about the horizon, so
+      with overlapping h-step targets pass ``max(h, round(n ** (1/3)))``
+      explicitly if ``h`` is larger.
+
+      ``block_length`` must be ``"auto"`` or an integer from 1 to ``n``;
+      anything else raises ``ValueError``.
+
+    ``groups`` and ``block_length`` cannot be combined (``ValueError``): the
+    cluster bootstrap already treats each group as the unit of dependence, and
+    a block bootstrap within or across groups is a different procedure.
+
+    Non-finite pairs are dropped before resampling. With ``block_length`` this
+    joins the series across the gap, which is harmless when gaps are rare.
     """
+    if groups is not None and block_length is not None:
+        raise ValueError(
+            "pass either groups (cluster bootstrap) or block_length "
+            "(block bootstrap), not both"
+        )
+    if block_length is not None:
+        # Validate the type eagerly, even if the data turn out to be empty.
+        _resolve_block_length(block_length, max(1, len(np.asarray(loss_a).ravel())))
     a = np.asarray(loss_a, dtype=np.float64)
     b = np.asarray(loss_b, dtype=np.float64)
     ok = np.isfinite(a) & np.isfinite(b)
@@ -160,10 +228,19 @@ def paired_bootstrap(
     rng = np.random.default_rng(seed)
     n = len(a)
     ratios = np.empty(resamples, dtype=np.float64)
-    if groups is None:
+    if groups is None and block_length is None:
         # Ordinary paired bootstrap: resample observations with replacement.
         for r in range(resamples):
             idx = rng.integers(0, n, n)
+            denom = b[idx].mean()
+            ratios[r] = a[idx].mean() / denom if denom != 0 else np.nan
+    elif block_length is not None:
+        length = _resolve_block_length(block_length, n)
+        n_blocks = -(-n // length)
+        offsets = np.arange(length)
+        for r in range(resamples):
+            starts = rng.integers(0, n, n_blocks)
+            idx = ((starts[:, None] + offsets[None, :]) % n).ravel()[:n]
             denom = b[idx].mean()
             ratios[r] = a[idx].mean() / denom if denom != 0 else np.nan
     else:
@@ -204,13 +281,24 @@ def compare(
     *,
     resamples: int = 2000,
     seed: int = 0,
+    block_length: int | str | None = None,
 ) -> dict[str, Comparison]:
     """Compare every entry of ``losses`` against ``losses[reference]``.
 
     Holm correction is applied across the comparisons in this family.
+    ``groups`` and ``block_length`` are passed to :func:`paired_bootstrap` and
+    affect only the confidence interval on the ratio; the p-values always come
+    from the HAC Diebold-Mariano test. The default (neither given) is the iid
+    bootstrap, unchanged from earlier versions. Giving both raises
+    ``ValueError``.
     """
     if reference not in losses:
         raise KeyError(f"reference {reference!r} not among {sorted(losses)}")
+    if groups is not None and block_length is not None:
+        raise ValueError(
+            "pass either groups (cluster bootstrap) or block_length "
+            "(block bootstrap), not both"
+        )
     ref = np.asarray(losses[reference], dtype=np.float64)
     out: dict[str, Comparison] = {}
     raw_p: dict[str, float] = {}
@@ -219,7 +307,8 @@ def compare(
             continue
         arr = np.asarray(loss, dtype=np.float64)
         ratio, lo, hi = paired_bootstrap(
-            arr, ref, groups, resamples=resamples, seed=seed
+            arr, ref, groups, resamples=resamples, seed=seed,
+            block_length=block_length,
         )
         _, p = diebold_mariano(arr, ref)
         raw_p[name] = p
