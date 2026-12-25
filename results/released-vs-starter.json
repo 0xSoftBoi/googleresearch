@@ -1,0 +1,135 @@
+{
+  "holdout": "italy-day-ahead",
+  "context": 512,
+  "origins": 364,
+  "candidate": {
+    "path": "models/released-small.pt",
+    "meta": {
+      "created": "2026-12-25T02:04:19+00:00",
+      "timesfm3_version": "0.9.1",
+      "dtype": "float16",
+      "name": "released-small",
+      "description": "Released-style TimesFM-3 layout, small size, pre-trained on ETTh1/ETTm1/exchange (50%) + synthetic corpus (50%). The layout follows Google's released code; the training objective is ours.",
+      "training_steps": 5993,
+      "batch_size": 16,
+      "context_patches": 12,
+      "horizon_patches": 8,
+      "best_val_loss": 0.24625322060043922,
+      "val_loss_definition": "pinball loss of stitched horizon forecasts in units of the visible std, last 20% of each training series; not comparable with starter-small",
+      "train_minutes": 68.53537369966507,
+      "corpus": [
+        "ETTh1",
+        "ETTm1",
+        "exchange"
+      ],
+      "holdout": [
+        "italy-day-ahead",
+        "ETTh2"
+      ]
+    }
+  },
+  "baseline": {
+    "path": "timesfm3/assets/starter-small.pt",
+    "meta": {
+      "created": "2026-09-01T23:28:44+00:00",
+      "timesfm3_version": "0.1.0",
+      "dtype": "float16",
+      "name": "starter-small",
+      "description": "TimesFM-3 small config pre-trained on ETTh1/ETTm1/ETTm2/exchange-rate (70%) + synthetic corpus (30%) with calendar covariates.",
+      "training_steps": 6000,
+      "batch_size": 16,
+      "context_patches": 8,
+      "horizon_patches": 2,
+      "best_val_loss": 45.120255663990974,
+      "train_minutes": 26.040025675296782,
+      "corpus": [
+        "ETTh1",
+        "ETTm1",
+        "ETTm2",
+        "exchange"
+      ],
+      "holdout": [
+        "ETTh2"
+      ]
+    }
+  },
+  "tasks": {
+    "24h": {
+      "origins": 364,
+      "pinball": {
+        "candidate": 0.5941754732453558,
+        "baseline": 0.5889771832739638,
+        "ratio": 1.008825961546585,
+        "ci95": [
+          0.9801902974687061,
+          1.0414828566214336
+        ],
+        "p_value": 0.4930688328719155,
+        "verdict": "no difference"
+      },
+      "mae": {
+        "candidate": 1.5020918647629056,
+        "baseline": 1.4792839357455887,
+        "ratio": 1.015418222604994,
+        "ci95": [
+          0.9860099360058805,
+          1.048576654659624
+        ],
+        "p_value": 0.2619182345709815,
+        "verdict": "no difference"
+      },
+      "mae_last-value": 1.71692832074039,
+      "mae_yesterday": 1.2769397521733827
+    },
+    "168h": {
+      "origins": 52,
+      "pinball": {
+        "candidate": 0.7222603056022145,
+        "baseline": 0.6876243501315057,
+        "ratio": 1.050370460941479,
+        "ci95": [
+          1.0125776842813035,
+          1.0926757342190552
+        ]
+      },
+      "mae": {
+        "candidate": 1.8305283511284323,
+        "baseline": 1.7132512208828836,
+        "ratio": 1.0684529675601881,
+        "ci95": [
+          1.0258195504218774,
+          1.1177208718836011
+        ]
+      },
+      "mae_last-value": 1.9448546733403929,
+      "mae_yesterday": 1.8227972566570068
+    },
+    "24h+covariates": {
+      "origins": 364,
+      "pinball": {
+        "candidate": 0.5467961601937444,
+        "baseline": 0.5382330034400884,
+        "ratio": 1.0159097578538014,
+        "ci95": [
+          0.9932720821840877,
+          1.0397754379547453
+        ],
+        "p_value": 0.13001850769765627,
+        "verdict": "no difference"
+      },
+      "mae": {
+        "candidate": 1.3705083327811363,
+        "baseline": 1.3339664340244322,
+        "ratio": 1.0273934169741146,
+        "ci95": [
+          1.0008884622030139,
+          1.0541027844940938
+        ],
+        "p_value": 0.023306065252330175,
+        "verdict": "worse"
+      },
+      "mae_last-value": 1.71692832074039,
+      "mae_yesterday": 1.2769397521733827
+    }
+  }
+}

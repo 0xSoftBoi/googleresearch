@@ -22,7 +22,10 @@
 - `python scripts/train_starter.py --architecture released` trains it on a CPU
   within `--max-minutes`. `scripts/compare_starters.py` scores the result
   against the bundled starter on Italian day-ahead prices, a holdout fixed in
-  `timesfm3/data/holdout.py` before training. No trained checkpoint ships yet.
+  `timesfm3/data/holdout.py` before training. Trained once and scored once: no difference from the
+  starter at 24 hours (pinball ratio 1.009 [0.980, 1.041]), worse at 168 hours
+  (1.050 [1.013, 1.093]), and both lose to repeating yesterday's prices at 24
+  hours (ledger §22). No checkpoint ships.
 - `timesfm3 finetune` adds its data to the checkpoint's `corpus` and keeps the
   base model's `holdout` only as `base_holdout`; `compare_starters.py` refuses
   fine-tuned checkpoints. `/v1/models` reports `max_horizon_single_pass: null`

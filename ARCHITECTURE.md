@@ -164,6 +164,9 @@ Data:
 
 ## Two architectures
 
+**Use the default.** Trained at the same size, the released layout has not beaten
+the bundled starter (`docs/VERIFICATION.md` §22).
+
 `TimesFM3Config.architecture` selects the network. `"alternating"` is the
 default and what the bundled starter uses. `"released"` follows Google's
 released inference code (`google-research/timesfm`, `src/timesfm3/torch`).
