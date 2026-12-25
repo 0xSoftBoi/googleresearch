@@ -4,8 +4,8 @@ The recipe is the one from ``notebooks/timesfm3_real_data.ipynb``: the
 ``small`` config (~5M parameters) pre-trained on a real corpus (ETTh1,
 ETTm1, ETTm2, daily exchange rates -- ``bash data/download.sh`` fetches
 them) mixed 70/30 with the synthetic generator, with calendar covariates
-and role randomization.  ETTh2 is never seen, so ``timesfm3 backtest`` on
-it is a genuine zero-shot number.
+and role randomization.  ETTm2 is ETTh2 at 15-minute steps, so only the last
+20% of ETTh2 is unseen (docs/VERIFICATION.md section 21).
 
 ``--large-corpus`` (off by default; not how the bundled checkpoint was
 trained) adds the electricity, traffic and solar corpora that ``bash

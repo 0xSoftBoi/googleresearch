@@ -62,7 +62,7 @@
 <section id="demo"><div class="wrap">
   <div class="kicker">Live demo</div>
   <h2>A zero-shot forecast, right now, from this edge</h2>
-  <p class="lead">Held-out electricity-transformer telemetry (ETTh2, never seen in training). The classical models below answer from the Cloudflare edge in about a millisecond. The TimesFM-3 model itself runs <a href="/app">in your browser</a> — a one-time 21 MB download, then every forecast, backtest and anomaly scan happens on your machine and nothing is uploaded.</p>
+  <p class="lead">Electricity-transformer telemetry (ETTh2), on dates held out of training. The classical models below answer from the Cloudflare edge in about a millisecond. The TimesFM-3 model itself runs <a href="/app">in your browser</a> — a one-time 21 MB download, then every forecast, backtest and anomaly scan happens on your machine and nothing is uploaded.</p>
   <div class="demo" style="margin-top:20px">
     <div class="card">
       <pre><code id="curl">curl -s -X POST <span id="host">https://your-edge</span>/v1/forecast \
@@ -97,7 +97,7 @@
 
 <section id="benchmark"><div class="wrap">
   <div class="kicker">The honest number</div>
-  <h2>What the bundled model measures on data it has never seen</h2>
+  <h2>What the bundled model measures on dates it has never seen</h2>
   <p class="lead">ETTh2, 7 series, context 256, horizon 24, 140 non-overlapping windows. MAE ratio vs last-value; p-values are HAC Diebold–Mariano, Holm-corrected. The starter model has the lowest error and wins 78% of windows — and the test says that is <em>not yet</em> significant at 5%. We publish it anyway; the point of the product is that you get this table for your own data.</p>
   <div class="card" style="margin-top:20px;overflow-x:auto"><table>
     <tr><th>model</th><th>mean MAE</th><th>ratio</th><th>95% CI</th><th>p (Holm)</th><th>win rate</th><th>verdict</th></tr>

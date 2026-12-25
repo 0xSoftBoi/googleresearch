@@ -1,7 +1,7 @@
 """Configuration for TimesFM-3.
 
-The base configuration targets roughly 330M parameters, matching the model
-size described in the TimesFM-3 announcement. A small configuration is
+The base configuration has 334M parameters, close to the 331M of the released
+TimesFM-3; the layers differ (see ARCHITECTURE.md). A small configuration is
 provided for local experimentation.
 """
 
@@ -29,13 +29,13 @@ class TimesFM3Config:
             token concatenates the current patch with this many future
             patches so the model can peek at upcoming known signals.
         quantiles: Quantile levels predicted per target and horizon step.
-            TimesFM-3 predicts 9 quantiles from the 10th to the 90th
-            percentile, alongside a point (mean) forecast.
+            Like the released model, 9 quantiles from the 10th to the 90th
+            percentile. The point forecast beside them is this
+            implementation's own; the released model returns the median.
         max_context_patches: Maximum number of context patches the
-            forecaster feeds the model (older history is cropped). The
-            TimesFM 2.5 documents a 16k-step context; Google's TimesFM-3
-            blog post and model card do not state a limit, so 16k is this
-            implementation's choice, not a verified released-model figure.
+            forecaster feeds the model (older history is cropped). 512
+            patches (16,384 steps) is this implementation's choice; the
+            released forecaster keeps the last 15,360 steps.
         max_horizon_patches: Maximum number of contiguous masked patches the
             model decodes in a single forward pass. The high-level
             forecaster extends beyond this by rolling the decode forward.
@@ -71,10 +71,12 @@ class TimesFM3Config:
 
     @classmethod
     def base(cls) -> "TimesFM3Config":
-        """~330M parameter configuration.
+        """~334M parameter configuration.
 
-        Matches the released TimesFM-3 dimensions: 20 transformer layers,
-        model dimension 1280, 16 attention heads, 32-step input patches.
+        Shares the released TimesFM-3's 20 transformer layers, model
+        dimension 1280, 16 attention heads and 32-step input patches. The
+        released FFN is 1280 wide, not 3840, and each released layer holds
+        both attentions.
         """
         return cls()
 

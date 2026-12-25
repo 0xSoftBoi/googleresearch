@@ -2,12 +2,14 @@
  * TimesFM-3 in the browser.
  *
  * Wraps the exported ONNX graph (scripts/export_onnx.py) with the same
- * pre/post-processing as timesfm3/forecaster.py: left-pad the context to a
- * patch multiple, crop history beyond the model's maximum context, roll the
- * decode forward for horizons beyond one pass (the model's own point
- * forecasts become context), denormalized outputs, and quantile-crossing
- * repair.  Nothing leaves the page: the model file is fetched once and every
- * forecast runs in WebAssembly on the visitor's machine.
+ * pre/post-processing as timesfm3/forecaster.py: scale each series to zero
+ * mean and unit variance in double precision, left-pad the context to a patch
+ * multiple, crop history beyond the model's maximum context, roll the decode
+ * forward for horizons beyond one pass (the model's own point forecasts become
+ * context), map outputs back to original units, and repair quantile crossings.
+ * The forecaster's detrend / symmetric / nonnegative / interpolate options are
+ * Python-only.  Nothing leaves the page: the model file is fetched once and
+ * every forecast runs in WebAssembly on the visitor's machine.
  *
  *   const model = await TimesFM3Browser.load({ort, modelUrl, metaUrl}, onProgress);
  *   const r = await model.forecast({targets: [[...]], horizon: 48});
@@ -15,6 +17,26 @@
  */
 
 const ROLE_TARGET = 0n, ROLE_PAST = 1n, ROLE_FUTURE = 2n;
+
+/**
+ * SeriesScale.fit without detrending: {center, scale} from the finite values
+ * of `context`. A constant context (standard deviation at most 16 epsilon of
+ * its largest magnitude) gets the unit 1 + |mean|, which the model's own floor
+ * turns into narrow bands around the level.
+ */
+export function fitScale(context) {
+  const x = context.filter(Number.isFinite);
+  if (!x.length) return { center: 0, scale: 1 };
+  const ref = x[x.length - 1];
+  let largest = 0, peak = 0;
+  for (const v of x) { largest = Math.max(largest, Math.abs(v)); peak = Math.max(peak, Math.abs(v - ref)); }
+  const unit = peak || 1;
+  let mean = 0, variance = 0;
+  for (const v of x) mean += (v - ref) / unit / x.length;
+  for (const v of x) variance += ((v - ref) / unit - mean) ** 2 / x.length;
+  const center = ref + peak * mean, std = Math.sqrt(variance) * peak;
+  return { center, scale: std <= 16 * Number.EPSILON * largest ? 1 + Math.abs(center) : std };
+}
 
 export class TimesFM3Browser {
   constructor(ort, session, meta) {
@@ -64,21 +86,28 @@ export class TimesFM3Browser {
     for (const s of evolving) if (s.length !== context) throw new Error("All targets and past covariates must share one context length.");
     for (const s of known) if (s.length !== context + horizon) throw new Error(`Future covariates must cover context + horizon (${context + horizon} steps).`);
 
+    // Statistics come from the context only, once; rolling chunks reuse them.
+    const fit = (s) => fitScale(s.subarray(Math.max(0, context - this.maxContext), context));
+    const apply = (s, m) => s.map((v) => (v - m.center) / m.scale);
+    const scales = evolving.map(fit);
+    const knownScaled = known.map((s) => apply(s, fit(s)));
+
     const nTargets = targets.length;
     const pointChunks = [], quantChunks = [];
     let produced = 0;
-    let ev = evolving.map((s) => Array.from(s));
+    let ev = evolving.map((s, i) => Array.from(apply(s, scales[i])));
     while (produced < horizon) {
       const chunk = Math.min(horizon - produced, this.maxHorizon);
       const ctxLen = context + produced;
-      const { point, quantiles } = await this._chunk(ev, nTargets, known.map((s) => Array.from(s.subarray(0, ctxLen + chunk))), chunk);
+      const { point, quantiles } = await this._chunk(ev, nTargets, knownScaled.map((s) => Array.from(s.subarray(0, ctxLen + chunk))), chunk);
       pointChunks.push(point.slice(0, nTargets));
       quantChunks.push(quantiles.slice(0, nTargets));
       ev = ev.map((s, i) => s.concat(point[i]));
       produced += chunk;
     }
-    const point = pointChunks[0].map((_, i) => pointChunks.flatMap((c) => c[i]));
-    let quantiles = quantChunks[0].map((_, i) => quantChunks.flatMap((c) => c[i]));
+    const invert = (v, i) => v * scales[i].scale + scales[i].center;
+    const point = pointChunks[0].map((_, i) => pointChunks.flatMap((c) => c[i].map((v) => invert(v, i))));
+    let quantiles = quantChunks[0].map((_, i) => quantChunks.flatMap((c) => c[i].map((q) => q.map((v) => invert(v, i)))));
     if (fixQuantileCrossing) quantiles = quantiles.map((rows) => rows.map((q) => [...q].sort((a, b) => a - b)));
     return { point, quantiles, quantile_levels: this.levels };
   }

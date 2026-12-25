@@ -1,8 +1,9 @@
 """``timesfm3`` command-line interface.
 
     timesfm3 serve [--port 8000] [--checkpoint PATH ...] [--api-key KEY]
-    timesfm3 forecast data.csv --horizon 24 [--model NAME] [--output out.csv]
+    timesfm3 forecast data.csv --horizon 24 [--model NAME] [--output out.csv] [--detrend ...]
     timesfm3 backtest data.csv --context 256 --horizon 24 [--models a,b]
+        [--future-covariates promo,holiday --ablate-covariates]
     timesfm3 models [--checkpoint PATH ...]
     timesfm3 anomalies data.csv [--context 96] [--threshold 2] [--model NAME]
     timesfm3 finetune data.csv --out my-model.pt [--from CKPT] [--steps 300]
@@ -23,6 +24,15 @@ import sys
 import numpy as np
 
 from . import __version__
+
+
+#: Switches of TimesFM3Forecaster.forecast offered by ``timesfm3 forecast``.
+FORECAST_OPTIONS = {
+    "detrend": "Forecast around a linear trend where one dominates the context.",
+    "symmetric": "Average with the negated forecast of the negated series (2x compute).",
+    "nonnegative": "Clamp at zero where the context is nonnegative.",
+    "interpolate": "Fill gaps between observations linearly instead of masking them.",
+}
 
 
 def _registry(args, include_bundled: bool = True):
@@ -88,7 +98,8 @@ def cmd_forecast(args) -> int:
         names, values = table.names, table.values
     registry = _registry(args)
     entry = registry.get(args.model)
-    result = entry.forecast([v for v in values], args.horizon)
+    options = {k: True for k in FORECAST_OPTIONS if getattr(args, k)}
+    result = entry.forecast([v for v in values], args.horizon, **options)
     stamps = None
     if table.timestamps:
         step = parse_freq(args.freq) if args.freq else infer_step(table.timestamps)
@@ -126,23 +137,53 @@ def cmd_backtest(args) -> int:
     table = read_series_csv(args.input)
     registry = _registry(args)
     models = [m.strip() for m in args.models.split(",")] if args.models else registry.names()
+
+    def columns(spec: str | None) -> list[int]:
+        names = [c.strip() for c in (spec or "").split(",") if c.strip()]
+        missing = [c for c in names if c not in table.names]
+        if missing:
+            raise ValueError(f"no column(s) {missing} in {args.input}; "
+                             f"columns are {table.names}")
+        return [table.names.index(c) for c in names]
+
+    past_idx, future_idx = columns(args.past_covariates), columns(args.future_covariates)
+    target_idx = columns(args.targets)
+    listed = target_idx + past_idx + future_idx
+    repeated = sorted({table.names[i] for i in listed if listed.count(i) > 1})
+    if repeated:
+        # a target that is also a covariate would show the model the answer
+        raise ValueError(f"column(s) {repeated} listed more than once across "
+                         "--targets, --past-covariates and --future-covariates")
+    if not target_idx:
+        target_idx = [i for i in range(table.num_series) if i not in listed]
+    if not target_idx:
+        raise ValueError(f"no target columns left in {args.input}: "
+                         "every column is a covariate")
     report = run_backtest(
-        registry, [v for v in table.values], args.context, args.horizon, models,
+        registry, [table.values[i] for i in target_idx], args.context, args.horizon, models,
         args.reference, args.windows, args.metric, args.overlap,
+        [table.values[i] for i in past_idx], [table.values[i] for i in future_idx],
+        args.ablate_covariates,
     )
     if args.json:
         print(json.dumps(report, indent=2))
         return 0
-    print(f"{args.input}: {table.num_series} series, {report['windows_per_series']} "
-          f"non-overlapping windows/series, context {args.context}, horizon {args.horizon}, "
-          f"{args.metric.upper()} ratio vs {args.reference} (< 1 is better)")
-    print(f"{'model':16s} {'mean ' + args.metric:>11s} {'ratio':>7s} {'95% CI':>17s} "
+    cov = ""
+    if past_idx or future_idx:
+        cov = (f"; covariates past={[table.names[i] for i in past_idx]} "
+               f"future={[table.names[i] for i in future_idx]} (* = model used them)")
+    print(f"{args.input}: {len(target_idx)} target series, {report['windows_per_series']} "
+          f"{'overlapping' if args.overlap else 'non-overlapping'} windows/series, "
+          f"context {args.context}, horizon {args.horizon}, "
+          f"{args.metric.upper()} ratio vs {args.reference} (< 1 is better){cov}")
+    print(f"{'model':20s} {'mean ' + args.metric:>11s} {'ratio':>7s} {'95% CI':>17s} "
           f"{'p (Holm)':>9s} {'win':>5s} {'n (eff)':>10s}  verdict")
     for s in report["scores"]:
         ci = f"[{s['ci_low']:.3f}, {s['ci_high']:.3f}]" if s["ci_low"] is not None else "-"
         p = f"{s['p_adjusted']:.3f}" if s["p_adjusted"] is not None else "-"
         win = f"{100 * s['win_rate']:.0f}%" if s["verdict"] != "reference" else "-"
-        print(f"{s['model']:16s} {s['mean_loss']:11.4g} {s['ratio']:7.3f} {ci:>17s} {p:>9s} "
+        name = s["model"] + ("*" if s.get("used_covariates") else "")
+        print(f"{name:20s} {s['mean_loss']:11.4g} {s['ratio']:7.3f} {ci:>17s} {p:>9s} "
               f"{win:>5s} {s['n']:4d} ({s['n_effective']:4.0f})  {s['verdict']}")
     return 0
 
@@ -319,6 +360,8 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--freq", default=None, help="Output timestamp step (e.g. 1h, D).")
     f.add_argument("--output", "-o", default=None, help="Write here (.csv or .json); default stdout.")
     f.add_argument("--format", choices=["csv", "json"], default="csv")
+    for option, text in FORECAST_OPTIONS.items():
+        f.add_argument(f"--{option}", action="store_true", help=f"TimesFM-3 only. {text}")
     _add_model_args(f)
     f.set_defaults(func=cmd_forecast)
 
@@ -332,6 +375,17 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--metric", choices=["mae", "mse"], default="mae")
     b.add_argument("--overlap", action="store_true")
     b.add_argument("--json", action="store_true")
+    b.add_argument("--targets", default=None,
+                   help="Comma-separated target columns; default every non-covariate column.")
+    b.add_argument("--past-covariates", default=None, metavar="COLS",
+                   help="Columns observed only up to each forecast origin.")
+    b.add_argument("--future-covariates", default=None, metavar="COLS",
+                   help="Columns known in advance; each window sees their realized values "
+                   "over context + horizon (use only for genuinely known-ahead features).")
+    b.add_argument("--ablate-covariates", action="store_true",
+                   help="Also score every covariate-capable model without covariates "
+                   "('<model>-nocov'); '<model>-nocov' also works in --models/--reference. "
+                   "Each added row joins the Holm family, so adjusted p-values can rise.")
     _add_model_args(b)
     b.set_defaults(func=cmd_backtest)
 

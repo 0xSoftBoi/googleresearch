@@ -76,6 +76,14 @@ timesfm3 forecast data.csv --horizon 24 --format json --model ewma
 CSV layout: one row per time step, one column per series, optional leading
 timestamp column and header. Empty cells are missing values.
 
+TimesFM-3 models take four switches, all off by default: `--detrend` (forecast
+around a linear trend where one dominates the context), `--symmetric` (average
+with the negated forecast of the negated series, twice the compute),
+`--nonnegative` (clamp at zero where the context is nonnegative) and
+`--interpolate` (fill gaps between observations instead of masking them).
+Detrending helps on trending series and hurts on random walks, such as prices.
+`python scripts/eval_forecaster_options.py` measures each one.
+
 ### Find anomalies
 
 ```bash
@@ -113,13 +121,13 @@ timesfm3 backtest data.csv --context 256 --horizon 24 --windows 20
 ```
 
 ```
-timesfm3/serving/static/sample.csv: 7 series, 20 non-overlapping windows/series, context 256, horizon 24, MAE ratio vs last-value (< 1 is better)
-model               mean mae   ratio            95% CI  p (Holm)   win    n (eff)  verdict
-starter-small          2.183   0.881    [0.751, 1.008]     0.085   78%  140 (  33)  no difference
-ewma                   2.309   0.931    [0.854, 0.982]     0.000   65%  140 (  23)  better
-ar4                    2.432   0.981    [0.864, 1.073]     1.000   61%  140 (  56)  no difference
-last-value             2.479   1.000                 -         -     -  140 ( 140)  reference
-drift                  2.488   1.004    [0.993, 1.015]     1.000   51%  140 ( 140)  no difference
+timesfm3/serving/static/sample.csv: 7 target series, 20 non-overlapping windows/series, context 256, horizon 24, MAE ratio vs last-value (< 1 is better)
+model                   mean mae   ratio            95% CI  p (Holm)   win    n (eff)  verdict
+starter-small              2.183   0.881    [0.751, 1.008]     0.085   78%  140 (  33)  no difference
+ewma                       2.309   0.931    [0.854, 0.982]     0.000   65%  140 (  23)  better
+ar4                        2.432   0.981    [0.864, 1.073]     1.000   61%  140 (  56)  no difference
+last-value                 2.479   1.000                 -         -     -  140 ( 140)  reference
+drift                      2.488   1.004    [0.993, 1.015]     1.000   51%  140 ( 140)  no difference
 ```
 
 Every model is scored on the same non-overlapping windows; the ratio is its
@@ -157,7 +165,8 @@ All `/v1` endpoints accept and return JSON. When API keys are configured
 - `targets` — one or more series of equal length; `null` is a missing value.
 - `past_covariates` — same length as targets; their future is unknown.
 - `future_covariates` — length `context + horizon`; known ahead (calendar,
-  promotions, weather forecasts). Only TimesFM-3 checkpoints accept covariates.
+  promotions, weather forecasts). Only TimesFM-3 checkpoints and Chronos-2
+  (through the adapter below) accept covariates.
 - `timestamps` / `freq` — optional; when given, the response carries future
   timestamps (`freq` is inferred from the timestamps if omitted).
 
@@ -187,7 +196,29 @@ model), `404` unknown model, `413` request over the configured limits,
 
 Returns one `ModelScore` per model: `mean_loss`, `ratio`, `ci_low`,
 `ci_high`, `p_value`, `p_adjusted`, `win_rate`, `n`, `n_effective`,
-`verdict` (`better` / `worse` / `no difference` / `reference`).
+`verdict` (`better` / `worse` / `no difference` / `reference`),
+`used_covariates`.
+
+Covariates (optional): `past_covariates` and `future_covariates` are lists
+of full-length series, step-aligned with every entry of `series`. At each
+window a covariate-capable model (a TimesFM-3 checkpoint, Chronos-2) gets the
+past covariates over the context and the future covariates over context +
+horizon -- their *realized* values, so only pass features that are genuinely
+known before the forecast origin (calendar, published day-ahead forecasts,
+planned promotions). Every other model is scored univariately on the same
+windows. `"ablate_covariates": true` adds a `<model>-nocov` row (the same
+model without covariates) for each covariate-capable model, and
+`<model>-nocov` is accepted as a `models` entry or as the `reference`. Every
+non-reference row is tested against the one `reference`, and all of them form
+one Holm family, so each `-nocov` row that `ablate_covariates` adds is one
+more comparison and can raise every other row's `p_adjusted`. Ablation rows
+are not tested against their own model: to ask "do the covariates help?" as a
+paired test, make `<model>-nocov` the reference. On the CLI:
+
+```bash
+timesfm3 backtest sales.csv --targets sales --future-covariates promo,holiday \
+  --context 256 -H 24 --models starter-small --reference starter-small-nocov
+```
 
 ### `POST /v1/volatility`
 
@@ -221,8 +252,8 @@ with `Retry-After` and is not charged.
 
 **Billable unit: forecast points** — one series × one horizon step. A
 forecast charges `targets × horizon`; a backtest `series × windows × horizon
-× models`; anomaly scoring one point per scored observation; volatility one
-per horizon step.
+× models`, counting each `-nocov` row as a model; anomaly scoring one point
+per scored observation; volatility one per horizon step.
 
 ### `GET /v1/models`, `GET /healthz`, `GET /metrics`, `GET /v1/sample`
 
@@ -238,8 +269,10 @@ steps forecast); a demo panel for the dashboard.
 `small` TimesFM-3 config (≈5.2 M parameters) pre-trained by
 `scripts/train_starter.py` on ETTh1, ETTm1, ETTm2 and daily exchange rates
 mixed 70/30 with the synthetic corpus, with calendar covariates and role
-randomization. ETTh2 was never seen; the dashboard's sample data is the
-ETTh2 tail, so what you see there is a genuine zero-shot forecast.
+randomization. The dashboard's sample data is the tail of ETTh2, on dates no
+training window reached. It is **not** a dataset the model never saw: ETTm2 is
+the same telemetry at 15-minute steps, and its first 80% was in the corpus
+([`VERIFICATION.md`](VERIFICATION.md) §21).
 
 Measured on ETTh2 (7 series, context 256, horizon 24, 20 non-overlapping
 windows per series, MAE ratio vs last-value; `timesfm3 backtest`):
@@ -292,12 +325,15 @@ TIMESFM3_CHRONOS_MODELS=amazon/chronos-bolt-tiny timesfm3 serve
 TIMESFM3_CHECKPOINTS=demand-v1=my-packed.pt TIMESFM3_CHRONOS_MODELS=amazon/chronos-bolt-small timesfm3 serve
 ```
 
-`GET /v1/models` reports it with `"kind": "chronos"` and
-`"supports_covariates": false` -- the adapter forecasts each target
-univariately and raises on covariates rather than silently ignoring them
-(Chronos-2 itself accepts covariates; wiring them through is not done yet).
+`GET /v1/models` reports it with `"kind": "chronos"`. Chronos-2
+(`amazon/chronos-2`) reports `"supports_covariates": true`: past and
+known-future covariates are passed through with this API's semantics (each
+target is one Chronos-2 task conditioned on every covariate; a known-future
+covariate is split at the forecast origin into Chronos-2's past and future
+segments). Chronos and Chronos-Bolt have no covariate input, report `false`,
+and the adapter raises on covariates rather than silently ignoring them.
 Writing an adapter for another vendor's model is the same shape of work --
-`ChronosAdapter` is under 60 lines. Toto, Kronos and Granite adapters do
+`ChronosAdapter` is about 100 lines including the covariate mapping. Toto, Kronos and Granite adapters do
 not exist yet.
 
 **Measure before you choose -- including against us.** On the model card's
@@ -310,6 +346,18 @@ ETTh2 panel (same command as the table above, plus
 | chronos-bolt-small (47.7 M) | 1.704 | 0.780 [0.735, 0.839] | better |
 | chronos-2 (119.5 M, univariate) | 1.770 | 0.811 [0.763, 0.872] | better |
 | starter-small (5.2 M) | 2.183 | 1.000 | reference |
+
+**With covariates the gap widens.** On the EPF day-ahead electricity-price
+panels (DE, NP, BE, PJM; published load and generation forecasts as
+known-future covariates; 364 daily origins per market, horizon 24), the
+covariates improve Chronos-2 by 11–40% MAE and the starter by only 4–9%
+(all significant). Chronos-2 with covariates reaches 44–64% of the starter's
+MAE, and Chronos-2 *without* covariates still beats the starter *with* them
+([`docs/VERIFICATION.md`](VERIFICATION.md) §18, which also notes that EPF is
+in Chronos-2's published evaluation set). Reproduce on your own known-ahead
+features with `timesfm3 backtest ... --future-covariates COLS --models
+starter-small --reference starter-small-nocov` (one run per model; the same
+form works for `chronos-2`).
 
 If that holds on your data, serve Chronos -- that is what the backtest is
 for. ETTh2 is held out for the original Chronos models, but whether it was
@@ -505,7 +553,7 @@ client.backtest([history], context=256, horizon=24)
 ## Limits, stated plainly
 
 - The starter model is a small CPU-trained checkpoint, not the released
-  334 M-parameter TimesFM-3. On the held-out benchmark above it has the
+  330.7 M-parameter TimesFM-3. On the held-out benchmark above it has the
   lowest error but not a statistically significant edge over EWMA at 5%;
   it is a working default, not a substitute for a model trained on your
   domain — which is exactly what the backtest endpoint is there to measure.

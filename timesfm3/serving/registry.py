@@ -27,6 +27,7 @@ import numpy as np
 
 from ..baselines import AR, Baseline, ContextMean, Drift, EWMA, LastValue
 from ..forecaster import ForecastResult
+from ..scaling import as_float_array
 
 DEFAULT_QUANTILES: tuple[float, ...] = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 
@@ -126,13 +127,18 @@ class ModelEntry:
         horizon: int,
         past_covariates: Sequence[np.ndarray] = (),
         future_covariates: Sequence[np.ndarray] = (),
+        **options: bool,
     ) -> ForecastResult:
+        """``options`` are the switches of :meth:`TimesFM3Forecaster.forecast`."""
+        if options and self.kind != "timesfm3":
+            raise ValueError(f"{', '.join(options)}: only for TimesFM-3 models, not {self.name}.")
         if self._forecaster is not None:
             return self._forecaster.forecast(  # type: ignore[attr-defined]
-                targets=[np.asarray(t, dtype=np.float32) for t in targets],
+                targets=[as_float_array(t) for t in targets],
                 horizon=horizon,
-                past_covariates=[np.asarray(c, dtype=np.float32) for c in past_covariates],
-                future_covariates=[np.asarray(c, dtype=np.float32) for c in future_covariates],
+                past_covariates=[as_float_array(c) for c in past_covariates],
+                future_covariates=[as_float_array(c) for c in future_covariates],
+                **options,
             )
         assert self._baseline is not None
         if horizon <= 0:
