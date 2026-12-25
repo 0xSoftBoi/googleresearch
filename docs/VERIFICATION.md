@@ -752,10 +752,8 @@ changed its header ("7 target series") and column width.
 **How this was run.** First with the bundled ONNX export of `starter-small`
 (onnxruntime 1.29.0, numpy 2.5.3, Python 3.13) standing in for the torch
 network; the tables below are from that run. Then with the torch checkpoint
-(torch 2.16.0, Python 3.12, one thread) and the command below: the scale
-table and the first 13 option rows printed the same figures, except 8.531 for
-8.529 at +100,000. That run was stopped there to free the CPU; the rest is still
-to be repeated with torch.
+(torch 2.16.0, Python 3.12) and the command below. Every row of the tables
+came out the same, except 8.531 for 8.529 at +100,000.
 
 ```bash
 python scripts/eval_forecaster_options.py     # all tables in this section
