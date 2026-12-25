@@ -7,7 +7,7 @@ https://research.google/blog/timesfm-3-a-zero-shot-foundation-model-for-multivar
 from .configuration import TimesFM3Config
 from .forecaster import ForecastResult, TimesFM3Forecaster
 from .loss import forecast_loss, quantile_loss
-from .model import TimesFM3Model, TimesFM3Output
+from .model import TimesFM3Model, TimesFM3Output, build_model
 
 __all__ = [
     "TimesFM3Config",
@@ -15,6 +15,7 @@ __all__ = [
     "ForecastResult",
     "TimesFM3Model",
     "TimesFM3Output",
+    "build_model",
     "forecast_loss",
     "quantile_loss",
 ]

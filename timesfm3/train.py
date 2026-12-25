@@ -5,6 +5,9 @@ each batch masks the trailing horizon patches of targets and past-only
 covariates, keeps known-future covariates visible, and optimizes a combined
 point (MSE) + quantile (pinball) objective on the masked target steps.
 
+Configs with the "released" architecture are trained by
+:mod:`timesfm3.released_train` instead; :func:`train` hands them over.
+
 Usage:
     python -m timesfm3.train --config small --steps 1000
 """
@@ -81,6 +84,18 @@ def train(
     is a state dict to start from -- fine-tuning a pre-trained checkpoint
     on a customer corpus with a small learning rate.
     """
+    if config.architecture == "released":
+        from .released_train import train_released
+
+        return train_released(
+            config, steps=steps, batch_size=batch_size, peak_lr=peak_lr,
+            warmup_steps=warmup_steps, horizon_patches=horizon_patches,
+            context_patches=context_patches, device=device, log_every=log_every,
+            val_every=val_every, val_batches=val_batches, num_workers=num_workers,
+            checkpoint_path=checkpoint_path, dataset=dataset,
+            val_dataset=val_dataset, history=history, init_state=init_state,
+            verbose=verbose,
+        )
     device = torch.device(
         device if device is not None else ("cuda" if torch.cuda.is_available() else "cpu")
     )
@@ -180,7 +195,11 @@ def train(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Pre-train TimesFM-3.")
-    parser.add_argument("--config", choices=["tiny", "small", "base"], default="small")
+    parser.add_argument(
+        "--config",
+        choices=["tiny", "small", "base", "released_tiny", "released_small", "released_base"],
+        default="small",
+    )
     parser.add_argument("--steps", type=int, default=10_000)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=3e-4)

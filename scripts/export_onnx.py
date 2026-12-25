@@ -108,6 +108,11 @@ def main() -> None:
 
     state = load_checkpoint(args.checkpoint)
     cfg = state["config"]
+    if cfg.architecture != "alternating":
+        raise SystemExit(
+            f"Only the 'alternating' architecture can be exported, not {cfg.architecture!r}: "
+            "its horizon loop and the browser port's pre-processing are not covered here."
+        )
     model = TimesFM3Model(cfg)
     model.load_state_dict(state["model"])
     model.eval()

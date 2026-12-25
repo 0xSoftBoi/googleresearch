@@ -55,6 +55,11 @@ class TimesFM3Model(nn.Module):
 
     def __init__(self, config: TimesFM3Config):
         super().__init__()
+        if config.architecture != "alternating":
+            raise ValueError(
+                f"TimesFM3Model is the 'alternating' layout; use build_model() "
+                f"for {config.architecture!r}."
+            )
         self.config = config
         self.embedding = TokenEmbedding(config)
         self.layers = build_alternating_stack(config)
@@ -146,3 +151,14 @@ class TimesFM3Model(nn.Module):
             mean=normalizer.mean,
             std=normalizer.std,
         )
+
+
+def build_model(config: TimesFM3Config) -> nn.Module:
+    """The network that ``config.architecture`` names, freshly initialized."""
+    if config.architecture == "alternating":
+        return TimesFM3Model(config)
+    if config.architecture == "released":
+        from .released import ReleasedStyleModel  # imports this module
+
+        return ReleasedStyleModel(config)
+    raise ValueError(f"Unknown architecture {config.architecture!r}.")
