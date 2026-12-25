@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 import pytest
 import torch
@@ -5,7 +7,7 @@ import torch
 from timesfm3 import TimesFM3Config, TimesFM3Forecaster, TimesFM3Model
 from timesfm3.checkpoint import package_checkpoint
 from timesfm3.cli import main
-from timesfm3.data.real import RealSource, RealWindowDataset
+from timesfm3.data.real import RealSource, RealWindowDataset, load_csv_dataset
 from timesfm3.finetune import finetune
 
 
@@ -48,6 +50,24 @@ def test_tail_windows_never_touch_training_region(panel):
     with pytest.raises(ValueError):
         next(iter(RealWindowDataset(cfg, [src], context_patches=40, horizon_patches=1,
                                     train_fraction=0.99, tail=True, strides=(1,))))
+
+
+def test_csv_cache_notices_changes_and_weight_power(tmp_path):
+    p = tmp_path / "s.txt"
+    p.write_text("1,2\n3,4\n5,6\n")
+    os.utime(p, (1, 1))
+    load = lambda: load_csv_dataset(str(p), "s", (), skip_first_col=False, cache=True)
+    first = load()
+    p.write_text("9,9\n9,9\n9,9\n")  # same size and time: served from the cache
+    os.utime(p, (1, 1))
+    assert np.array_equal(load().values, first.values)
+    os.utime(p, (2, 2))
+    assert (load().values == 9).all()
+
+    sources = [RealSource(n, np.zeros((c, 100), np.float32), ()) for n, c in (("a", 1), ("b", 9))]
+    cfg = TimesFM3Config.tiny()
+    assert np.allclose(RealWindowDataset(cfg, sources).source_probs, [0.1, 0.9])
+    assert np.allclose(RealWindowDataset(cfg, sources, weight_power=0.5).source_probs, [0.25, 0.75])
 
 
 def test_finetune_writes_package_and_evaluates(base_ckpt, panel, tmp_path):
