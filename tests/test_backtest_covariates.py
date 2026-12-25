@@ -86,6 +86,20 @@ def test_backtest_nocov_name_works_as_reference(oracle_registry, panel):
     assert s["oracle"]["ratio"] == 0.0 and s["oracle"]["verdict"] == "better"
 
 
+def test_backtest_ablation_name_collision(oracle_registry, panel):
+    reg, _ = oracle_registry
+    reg.add_forecaster("oracle-nocov", CovariateOracle(), kind="test")
+    y, promo, _ = panel
+    with pytest.raises(ValueError, match="'oracle-nocov' is itself a registered model"):
+        run_backtest(reg, [y], 64, 8, ["oracle"], "last-value", 5,
+                     future_covariates=[promo], ablate_covariates=True)
+    r = TestClient(create_app(registry=reg)).post("/v1/backtest", json={
+        "series": [{"values": y.tolist()}], "future_covariates": [{"values": promo.tolist()}],
+        "context": 64, "horizon": 8, "windows": 5, "models": ["oracle"], "ablate_covariates": True,
+    })
+    assert r.status_code == 400 and "oracle-nocov" in r.json()["detail"]
+
+
 def test_backtest_covariates_must_match_series_length(oracle_registry, panel):
     reg, _ = oracle_registry
     y, promo, _ = panel
@@ -137,6 +151,19 @@ def test_cli_backtest_unknown_covariate_column(tmp_path, panel, capsys):
     assert "ghost" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("flags, message", [
+    (["--targets", "sales", "--future-covariates", "sales,promo"], "['sales'] listed more than once"),
+    (["--targets", "sales", "--past-covariates", "sales"], "['sales'] listed more than once"),
+    (["--past-covariates", "promo", "--future-covariates", "promo"], "['promo'] listed more than once"),
+    (["--future-covariates", "promo,promo"], "['promo'] listed more than once"),
+    (["--future-covariates", "t,sales,promo,temp"], "no target columns left"),
+])
+def test_cli_backtest_rejects_bad_column_roles(tmp_path, panel, capsys, flags, message):
+    csv = _write_csv(tmp_path / "d.csv", *panel)
+    assert main(["backtest", csv, "--context", "96", "-H", "12", "--no-bundled", *flags]) == 1
+    assert message in capsys.readouterr().err
+
+
 def test_api_backtest_with_covariates(oracle_registry, panel):
     reg, _ = oracle_registry
     y, promo, _ = panel
@@ -150,6 +177,13 @@ def test_api_backtest_with_covariates(oracle_registry, panel):
     s = {x["model"]: x for x in r.json()["scores"]}
     assert s["oracle"]["mean_loss"] == 0.0 and s["oracle"]["used_covariates"]
     assert s["oracle-nocov"]["verdict"] == "reference"
+    # billed per row: naming oracle-nocov and asking for the ablation is one run, not two
+    r = client.post("/v1/backtest", json={
+        "series": [vals(y)], "future_covariates": [vals(promo)], "context": 64, "horizon": 8,
+        "windows": 5, "models": ["oracle", "oracle-nocov"], "ablate_covariates": True,
+    })
+    assert r.status_code == 200 and len(r.json()["scores"]) == 3  # + the last-value reference
+    assert r.headers["x-usage-points"] == str(1 * 5 * 8 * 3)
     r = client.post("/v1/backtest", json={
         "series": [vals(y)], "context": 64, "horizon": 8, "windows": 5,
         "models": ["ghost-nocov"],
