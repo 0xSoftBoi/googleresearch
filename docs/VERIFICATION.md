@@ -3,7 +3,8 @@
 *Audit date: 2026-09-04 for sections 1–8, from a fresh clone in a clean
 4-vCPU CPU-only container (torch 2.14.0+cpu, Python 3.11). Sections 9–16
 were measured on 2026-11-21 (torch 2.15.0, Python 3.13) and section 17 on
-2026-11-27 (torch 2.15.0+cpu, Python 3.11); each names its own commands. Every measured number in
+2026-11-27 (torch 2.15.0+cpu, Python 3.11); section 18 on 2026-11-30
+(torch 2.15.0+cpu, Python 3.13); each names its own commands. Every measured number in
 `README.md`, `docs/PRODUCT.md`, `docs/HEDGE_FUND_APPLICATIONS.md` and
 `docs/BUSINESS.md` was re-run from the commands below, and every external
 citation was re-fetched and read. Verdicts:*
@@ -29,7 +30,7 @@ wrote the documents; where a figure could not be re-derived it is marked.
 | Claim | Verdict | Evidence |
 |---|---|---|
 | `starter-small.pt` is the `small` config, ≈5.2 M parameters, trained 6000 steps, batch 16, on ETTh1/ETTm1/ETTm2/exchange, holdout ETTh2 | REPRODUCED | Checkpoint `meta` block (also in `cloudflare/public/models/starter-small.json`): `num_parameters 5191808`, `training_steps 6000`, `batch_size 16`, `corpus [ETTh1, ETTm1, ETTm2, exchange]`, `holdout [ETTh2]`, `best_val_loss 45.12`, `train_minutes 26.0`, created `2026-09-01T23:28:44Z`. Instantiating `TimesFM3Config.small()` gives 5.19 M parameters. |
-| The dashboard sample panel is the ETTh2 tail (so the demo is zero-shot) | REPRODUCED | `timesfm3/serving/static/sample.csv` is byte-for-byte the last 2000 rows of `data/raw/ETTh2.csv` (same dates, max abs value diff 0.0). |
+| The dashboard sample panel is the ETTh2 tail (~~so the demo is zero-shot~~, withdrawn in §21) | REPRODUCED | `timesfm3/serving/static/sample.csv` is byte-for-byte the last 2000 rows of `data/raw/ETTh2.csv` (same dates, max abs value diff 0.0). |
 | Model-card table: ETTh2, 7 series, context 256, horizon 24, 20 windows — starter 2.183 / 0.881 / [0.751, 1.008] / p 0.085 / 78% / 140 (33) / no difference; ewma 2.309 / 0.931 / better; ar4 2.432; ar1 2.448; last-value 2.479; drift 2.488; ctx-mean 2.555 | REPRODUCED | `timesfm3 backtest timesfm3/serving/static/sample.csv --context 256 --horizon 24 --windows 20` — every cell identical. 70 s wall. |
 | "tiny/small/base ≈ 1 M / 5.2 M / 334 M parameters; base = 20 layers, dim 1280, 16 heads" | REPRODUCED (with a caveat, §5) | Instantiated: tiny 0.97 M, small 5.19 M, base 334.08 M; 20 / 1280 / 16. |
 | Fine-tune: "200 CPU steps (under a minute) cut MAE 2.3% versus the base model" on the ETTh2 demo panel | NOT REPRODUCED (direction yes, size no) | `timesfm3 finetune timesfm3/serving/static/sample.csv --steps 200 --periods 24,168`: 0.8 min, fine-tuned MAE 2.823 vs base 2.855 = **−1.1%**, verdict vs last-value "no difference"; AR(4) 2.471 ("better") beat both on that tail. Same seed (`seed=0`), different torch build. Doc now reports the range and the AR(4) result. |
@@ -630,12 +631,279 @@ to the corrected ones.
 
 ---
 
+## 18. Chronos-2 with covariates (measured 2026-11-30)
+
+Container: 4 vCPU, CPU only, Python 3.13.18, torch 2.15.0+cpu,
+chronos-forecasting 2.3.2, transformers 5.24.1; `amazon/chronos-2`
+(119,477,664 parameters) from the Hugging Face Hub.
+
+**What changed.** `ChronosAdapter` used to raise on covariates for every
+Chronos family. It now passes them through when the pipeline is a
+`Chronos2Pipeline` (`add_chronos` reports `supports_covariates=True` for
+Chronos-2 only; Bolt and the original Chronos still raise). Each target is
+one Chronos-2 task conditioned on all covariates. A known-future covariate
+`f` (length context + horizon, as in `TimesFM3Forecaster.forecast`) is split
+at the forecast origin: `f[:C]` into Chronos-2's `past_covariates`, `f[C:]`
+into `future_covariates`, both under one key. A past-only covariate goes into
+`past_covariates` only. This mapping comes from the installed
+`chronos/chronos2/pipeline.py` docstring (future keys must be a subset of
+past keys, past values have the target's history length, future values have
+`prediction_length`).
+
+**Alignment checks.**
+- `tests/test_adapters.py::test_chronos2_adapter_maps_covariates_onto_pipeline_inputs`
+  (offline, stub named `Chronos2Pipeline`) asserts the exact arrays the
+  pipeline receives: keys, lengths, and the split point, value by value.
+- `tests/test_backtest_covariates.py::test_backtest_aligns_covariate_windows`
+  gives the backtest a covariate oracle on a target fully determined by a
+  known-ahead flag. With covariates its loss is exactly 0.0, which it would
+  not be if any window were off by a step.
+- `tests/test_adapters.py::test_chronos2_real_weights_use_aligned_future_covariates`
+  (real weights; skips without the package or network) uses 6 series. Each
+  is a daily sine plus 6 × a random promo flag (p = 0.2) plus noise, context
+  192, horizon 24. MAE with the true future flag is **0.535**; without
+  covariates 2.182; with a wrong horizon flag (independent draw, same
+  context) 2.185. The test asserts with < 0.5 × each.
+  A one-step-late copy of the flag gave 1.150 on this seed but only 0.500
+  vs 0.448 on another. Chronos-2 learns a lead/lag relation in context, so
+  a one-step shift is not a usable null. The test does not use one.
+
+**Panel.** EPF day-ahead electricity prices (Lago et al. 2021, via
+`autogluon/fev_datasets` `epf_*`): hourly price plus two exogenous series
+that are *day-ahead forecasts published before the auction*. That makes
+them genuinely known in advance for a 24-hour horizon starting at midnight.
+The series are load and PV + wind for DE, grid load and wind for NP, system
+load and generation for BE, and system and COMED zonal load for PJM.
+Their correlation with price is 0.61 / −0.39 for DE, 0.33 / −0.14 for NP,
+0.39 / 0.35 for BE and 0.51 / 0.46 for PJM. FR is omitted because it shares
+both covariates with BE in this benchmark. Each market has 52,416 hours,
+and windows are the last 364 days (364 non-overlapping origins at midnight).
+Forecast origins run 2017-01-02 → 2017-12-31 for DE, 2017-12-26 →
+2018-12-24 for NP and PJM, and 2016-01-03 → 2016-12-31 for BE.
+
+```bash
+pip install -e ".[serve,test,chronos]"
+python scripts/epf_covariate_panel.py                 # data/epf/{de,np,be,pjm}.csv
+export TIMESFM3_CHRONOS_MODELS="chronos-2=amazon/chronos-2"
+C="--targets price --future-covariates load_fc,gen_fc --context 512 -H 24 --windows 364"
+for m in de np be pjm; do
+  timesfm3 backtest data/epf/$m.csv $C --models chronos-2,starter-small,ewma --ablate-covariates
+  timesfm3 backtest data/epf/$m.csv $C --models chronos-2 --reference chronos-2-nocov
+  timesfm3 backtest data/epf/$m.csv $C --models chronos-2,chronos-2-nocov --reference starter-small
+  timesfm3 backtest data/epf/$m.csv $C --models starter-small --reference starter-small-nocov
+done
+```
+
+`*` = given the covariates; `-nocov` = the same model on the same windows
+without them. Mean MAE (EUR/MWh; USD/MWh for PJM), 364 windows per market:
+
+| market | chronos-2* | chronos-2-nocov | starter-small* | starter-small-nocov | last-value |
+|---|---|---|---|---|---|
+| DE | **4.015** | 6.638 | 9.113 | 9.523 | 10.79 |
+| NP | **2.045** | 2.420 | 3.763 | 3.930 | 4.604 |
+| BE | **4.882** | 5.557 | 8.655 | 9.027 | 10.25 |
+| PJM | **3.658** | 4.133 | 5.700 | 6.283 | 8.479 |
+
+Paired tests: MAE ratio [95% CI], HAC Diebold–Mariano, Holm. Every row has
+p < 0.001 except where shown:
+
+| market | chronos-2* vs chronos-2-nocov | starter* vs starter-nocov | chronos-2* vs starter* | chronos-2-nocov vs starter* |
+|---|---|---|---|---|
+| DE | 0.605 [0.570, 0.640], win 83% | 0.957 [0.926, 0.991], p 0.012 | 0.441 [0.414, 0.468] | 0.728 [0.683, 0.778] |
+| NP | 0.845 [0.791, 0.900], win 61% | 0.957 [0.928, 0.986], p 0.011 | 0.544 [0.504, 0.586] | 0.643 [0.591, 0.694] |
+| BE | 0.879 [0.844, 0.916], win 67% | 0.959 [0.933, 0.987], p 0.011 | 0.564 [0.527, 0.606] | 0.642 [0.602, 0.687] |
+| PJM | 0.885 [0.845, 0.925], win 66% | 0.907 [0.888, 0.926] | 0.642 [0.605, 0.677] | 0.725 [0.683, 0.765] |
+
+Read plainly:
+- **Covariates help Chronos-2 in all four markets.** The gain is 11–40% MAE,
+  all significant, and largest in DE, where load and renewables drive prices
+  most.
+- They also help the starter, significantly, but by only 4–9%. Its gain is
+  smaller than Chronos-2's in every market.
+- **The starter loses this comparison outright.** Chronos-2 with covariates
+  has 44–64% of the starter's MAE (with covariates). Even Chronos-2
+  *without* covariates beats the starter *with* them, at 0.64–0.73.
+- The covariate pathway works for both models, as the paired gains show.
+  What separates them is the base model.
+- EWMA equals last-value in DE, NP and PJM: on hourly prices the in-context
+  one-step fit picks α = 1, which is its documented behaviour. In BE it is
+  0.989, p 0.084.
+
+**Leakage caveat (authors' claim, not independently verifiable).** The
+Chronos-2 technical report (arXiv 2510.15821) has these tasks in fev-bench
+(Table 10: EPF-BE/DE/FR/NP/PJM, H = 24, 2 known covariates). §5.1 says
+"None of these datasets or tasks were seen by Chronos-2 during training",
+and the training-data table (Table 6) lists no electricity-price dataset.
+The starter never saw EPF (`timesfm3/assets/README.md`). The report also
+uses EPF-DE as its covariate showcase (Figure 6), so this is a panel the
+model's authors chose to highlight. Read it as "Chronos-2's covariate input
+works through this adapter and is worth 11–40% here", not as a neutral
+benchmark draw.
+
+Wall time: about 80–120 s per market for the five-model run with ablation.
+The whole table above took about 20 min.
+
+Unchanged by this work: the §9 ETTh2 backtest (no covariates) re-ran to the
+same figures (starter-small 2.183 / 0.881 [0.751, 1.008]). The CLI only
+changed its header ("7 target series") and column width.
+
+## 20. Scale invariance, forecast options, and claims about the released model (2026-12-25)
+
+**How this was run.** First with the bundled ONNX export of `starter-small`
+(onnxruntime 1.29.0, numpy 2.5.3, Python 3.13) standing in for the torch
+network; the tables below are from that run. Then with the torch checkpoint
+(torch 2.16.0, Python 3.12, one thread) and the command below: the scale
+table and the first 13 option rows printed the same figures, except 8.531 for
+8.529 at +100,000. That run was stopped there to free the CPU; the rest is still
+to be repeated with torch.
+
+```bash
+python scripts/eval_forecaster_options.py     # all tables in this section
+```
+
+### Scale and shift
+
+ETTh2 tail (`timesfm3/serving/static/sample.csv`), 7 series one at a time,
+context 256, horizon 24, 20 windows. Errors are mapped back to the original
+units, so a forecaster that follows a change of units repeats one row. "Raw
+values" is the network applied to the unscaled input, which is what the
+forecaster did before.
+
+| Input | Raw values: MAE (80% band coverage) | Forecaster now |
+|---|---|---|
+| original | 2.183 (0.70) | 2.183 (0.70) |
+| ×1e-3 | 2.187 (0.72) | 2.183 (0.70) |
+| ×1e-4 | 2.674 (0.95) | 2.183 (0.70) |
+| ×1e-5 | 8.531 (1.00) | 2.183 (0.70) |
+| +10,000 | 2.674 (0.95) | 2.183 (0.70) |
+| +100,000 | 8.529 (1.00) | 2.183 (0.70) |
+
+2.183 is the model-card figure (§1), so that table stands.
+
+Old against new forecaster at ordinary scale, with gaps, past and known-future
+covariates and rolling horizons (contexts 100–1500, horizons 24–400): largest
+difference in any point or quantile 2.3e-6 context standard deviations. With
+history beyond the 2048-step limit: 4.6e-6. Constant series, series that vary
+by one rounding step, a single observation and all-missing input keep their old
+bands to within 2.6e-5 of the band width. The browser port against the Python
+forecaster (Node 22, vendored onnxruntime-web, horizon 300, both covariate
+kinds): 3.2e-6 standard deviations at ×1, ×1e-5 and +100,000; the old port was
+off by 40 at the last two. These checks used local harness scripts that are not
+in the repo; `tests/test_registry.py` and `tests/test_js_parity.py` cover the
+same properties.
+
+### Options
+
+Each option alone against the default. "ETTh2 tail" is the held-out panel. **All
+other sets are synthetic**, generated by the script (40 series each, seed 7),
+because the repo ships no other real series: trends with a daily season and
+noise, Gaussian random walks, and low seasonal Poisson counts. They show what
+each option does; they are not evidence about anyone's real data. SE is over
+windows for ETTh2 and over series for synthetic sets, without correction for the
+number of comparisons. n is series × windows.
+
+| Option | Data | H | n | MAE off | on | Difference (SE) | Coverage off | on |
+|---|---|---|---|---|---|---|---|---|
+| detrend | ETTh2 tail | 24 | 140 | 2.183 | 2.183 | 0 (never triggers) | 0.70 | 0.70 |
+| detrend | trends | 24 | 800 | 0.543 | 0.283 | −0.260 (0.049) | 0.86 | 0.96 |
+| detrend | trends | 192 | 360 | 2.778 | 1.002 | −1.775 (0.314) | 0.53 | 0.81 |
+| detrend | random walks | 24 | 800 | 3.606 | 3.750 | +0.144 (0.035) | 0.70 | 0.61 |
+| detrend | random walks | 192 | 360 | 10.120 | 10.767 | +0.647 (0.264) | 0.49 | 0.40 |
+| symmetric | ETTh2 tail | 24 | 140 | 2.183 | 2.173 | −0.010 (0.016) | 0.70 | 0.71 |
+| symmetric | ETTh2 tail | 192 | 63 | 3.144 | 3.057 | −0.087 (0.057) | 0.78 | 0.79 |
+| symmetric | trends | 24 | 800 | 0.543 | 0.534 | −0.009 (0.014) | 0.86 | 0.84 |
+| symmetric | trends | 192 | 360 | 2.778 | 2.730 | −0.048 (0.036) | 0.53 | 0.55 |
+| symmetric | random walks | 24 | 800 | 3.606 | 3.557 | −0.049 (0.025) | 0.70 | 0.72 |
+| symmetric | random walks | 192 | 360 | 10.120 | 9.998 | −0.122 (0.040) | 0.49 | 0.49 |
+| symmetric | counts | 24 | 800 | 0.804 | 0.807 | +0.003 (0.002) | 0.83 | 0.83 |
+| nonnegative | counts | 24 | 800 | 0.804 | 0.802 | −0.002 (0.001) | 0.83 | 0.83 |
+| nonnegative | random walks | 24 | 800 | 3.606 | 3.607 | +0.001 (0.001) | 0.70 | 0.70 |
+| interpolate | ETTh2, 10% missing | 24 | 140 | 2.221 | 2.195 | −0.026 (0.021) | 0.73 | 0.70 |
+| interpolate | ETTh2, 30% missing | 24 | 140 | 2.336 | 2.295 | −0.041 (0.033) | 0.78 | 0.68 |
+| interpolate | ETTh2, ~20% in runs of 12 | 24 | 140 | 2.237 | 2.272 | +0.036 (0.029) | 0.75 | 0.66 |
+| interpolate | trends, 30% missing | 24 | 800 | 0.828 | 0.765 | −0.063 (0.007) | 0.84 | 0.75 |
+| interpolate | counts, 30% missing | 24 | 800 | 0.874 | 0.828 | −0.046 (0.007) | 0.88 | 0.81 |
+| interpolate | counts, ~20% in runs of 12 | 24 | 800 | 0.861 | 0.879 | +0.019 (0.004) | 0.86 | 0.78 |
+
+The script prints the remaining rows and the pinball losses. None of the four
+earns a place as a default. Detrending depends on whether the trend is real:
+large gains on built-in trends, worse on random walks. Symmetric averaging is
+small and mostly in the right direction at twice the compute. The clamp barely
+moves MAE but lowers pinball loss on counts (0.628 to 0.607 at H = 24, 0.741 to
+0.702 at H = 192). Interpolation helps with scattered gaps, hurts on two of
+three sets with 12-step gaps, and always narrows the bands, which are too
+narrow on ETTh2 already.
+
+### Known limits
+
+- A constant series still has bands of about `1e-3 * (1 + |level|)`, so it does
+  not follow a change of units. "Constant" means a standard deviation within 16
+  rounding errors of the level: 3.6e-15 of it for float64 input, 1.9e-6 for
+  float32.
+- Just above that limit bands follow the series' own spread. A series at 7.75
+  with noise of 1e-4 had a mean band width of 0.013 and now has 0.00019.
+- A known-future covariate that hardly moves in the context and jumps in the
+  horizon now reaches the network as a larger value than before. Not measured.
+- Models were trained with the floor in place, and training still uses it.
+
+### Claims about the released model
+
+Checked against `google-research/timesfm` at `ea457bd` (`src/timesfm3/torch`)
+and `config.json` of `google/timesfm-3.0-pytorch`, both read on 2026-12-25.
+These supersede the matching rows of §5.
+
+| Statement in our docs | Verdict | Source |
+|---|---|---|
+| Base config "matches the released TimesFM-3 dimensions" | FIXED | 20 layers, 1280, 16 heads and 32-step patches match. FFN is 1280 wide, not 3840, and each layer holds both attentions (`config.json`; `transformer.py`, `MixingTransformer`). |
+| The parameter gap is in "embedding/head details" | FIXED | Counted from the layer shapes: 330,710,976 released, 334,075,520 here. The layers differ; the totals are close by coincidence. |
+| Layers alternate between the two attentions (as a description of the released model) | FIXED | Every released layer runs both. The blog says the two "alternate for several layers". |
+| Pre-norm, SiLU | FIXED (now a listed deviation) | Pre- and post-norm, ReLU. |
+| Learned mask and role embeddings | FIXED (now a listed deviation) | Neither exists (`model.py`, `_preprocess`). |
+| Every masked token emits its own patch | FIXED | Tokens emit the next 64 steps; the first forecast comes from the last context token (`model.py`, `decode`). |
+| A point (mean) forecast beside 9 quantiles | FIXED | Quantiles only; the point forecast is the median (`timesfm3_forecaster.py`). |
+| Statistics come only from the observed context | FIXED | Over the horizon they include the model's own median forecasts (`cpm_revin_refine.py`). |
+| No stated context limit | FIXED | True of the blog and model card; the code sets 15,360 (`_MAX_CONTEXT_LENGTH`). |
+| "334 M-parameter TimesFM-3" for the released model | FIXED | 330.7 M. |
+
+Wrong about this repo, also fixed: "point MSE" (Huber with delta 5,
+`timesfm3/loss.py`); "128 steps per single-pass decode" for the starter (256,
+`max_horizon_len` in `cloudflare/public/models/starter-small.json`); "no
+pre-trained weights are included" and "ships only the synthetic side" (a starter
+checkpoint and a real-data pipeline are included).
+
+## 21. Erratum: ETTh2 was not an unseen dataset for the starter (found 2026-12-25)
+
+**What was wrong.** README, `docs/PRODUCT.md`, the landing page and the
+checkpoint notes said the bundled starter never saw ETTh2, and called its ETTh2
+numbers zero-shot. The starter trained on the first 80% of ETTm2. ETTh2 and
+ETTm2 are the same telemetry at hourly and 15-minute steps:
+
+```bash
+bash data/download.sh
+python -c "
+import numpy as np
+r = lambda n: np.loadtxt(f'data/raw/{n}.csv', delimiter=',', skiprows=1, usecols=range(1, 8))
+h, m = r('ETTh2'), r('ETTm2')
+print(h.shape, m.shape, np.abs(m[::4] - h).max())"
+# (17420, 7) (69680, 7) 7.105427357601002e-15
+```
+
+**What it changes.** No number changes. Every reported ETTh2 figure uses the last
+20% of the dates (the notebook samples from step 13,936, and
+`static/sample.csv` starts at 15,420), which no training window reached. The
+label changes: those are results on unseen *dates* of series the model had
+trained on, not on an unseen dataset. The comparison with Chronos on the same
+panel (§9) was therefore tilted towards the starter, which lost it anyway. The
+stored notebook and the checkpoint's `meta` still carry the old wording.
+
+---
+
 ## How to re-run this audit
 
 ```bash
 pip install -e ".[serve,test,polymarket,examples]"
 bash data/download.sh                                   # ETT + exchange (≈25 MB)
-python -m pytest -q                                     # 131 passed, 3 skipped (+8 after `cd cloudflare && npm install`)
+python -m pytest -q                                     # 173 passed, 4 skipped on 2026-11-30 with the chronos extra and network (+ Node tests after `cd cloudflare && npm install`)
 timesfm3 backtest timesfm3/serving/static/sample.csv --context 256 --horizon 24 --windows 20
 timesfm3 finetune timesfm3/serving/static/sample.csv --out ft.pt --steps 200 --periods 24,168
 python examples/hedge_fund/trend_following.py           # downloads FRED (≈4 MB)
@@ -652,4 +920,5 @@ python examples/hedge_fund/train_vol_model_v2.py finetune --base data/vol/ft6.pt
 python examples/hedge_fund/train_vol_model_v2.py test --candidate data/vol/v2b.pt  # §16 (≈60 min)
 TIMESFM3_CHRONOS_MODELS="chronos-bolt-tiny=amazon/chronos-bolt-tiny,chronos-bolt-small=amazon/chronos-bolt-small,chronos-2=amazon/chronos-2" \
   timesfm3 backtest timesfm3/serving/static/sample.csv --context 256 --horizon 24 --windows 20
+python scripts/epf_covariate_panel.py                     # §18: EPF panels, then the §18 loop
 ```

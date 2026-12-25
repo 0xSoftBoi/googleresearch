@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import csv
 import dataclasses
+import os
+import tempfile
 
 import numpy as np
 import torch
@@ -45,9 +47,27 @@ class RealSource:
 
 
 def load_csv_dataset(
-    path: str, name: str, periods: tuple[int, ...], skip_first_col: bool = True
+    path: str,
+    name: str,
+    periods: tuple[int, ...],
+    skip_first_col: bool = True,
+    cache: bool = False,
 ) -> RealSource:
-    """Loads a CSV/TSV with time as rows (optionally a leading date column)."""
+    """Loads a CSV/TSV with time as rows (optionally a leading date column).
+
+    ``cache=True`` keeps the parsed array in ``<path>.cache`` and reuses it
+    while the source file's size and modification time are unchanged. It is
+    off by default because it writes a file next to the caller's data, which
+    only pays off for the large corpora.
+    """
+    if cache:
+        stat = os.stat(path)
+        key = np.array(
+            [stat.st_size, stat.st_mtime_ns, int(skip_first_col)], dtype=np.int64
+        )
+        data = _read_cache(path + ".cache", key)
+        if data is not None:
+            return RealSource(name=name, values=data, periods=periods)
     rows = []
     with open(path, newline="") as f:
         sample = f.read(4096)
@@ -64,7 +84,40 @@ def load_csv_dataset(
     data = np.asarray(
         [[float(x) for x in row[start:]] for row in rows], dtype=np.float32
     ).T
+    if cache:
+        _write_cache(path + ".cache", key, data)
     return RealSource(name=name, values=data, periods=periods)
+
+
+def _read_cache(cache_path: str, key: np.ndarray) -> np.ndarray | None:
+    """The cached array, or None if it is missing, stale or unreadable."""
+    try:
+        with open(cache_path, "rb") as f:
+            # Two .npy records in one file, so key and data cannot disagree.
+            if not np.array_equal(np.lib.format.read_array(f, allow_pickle=False), key):
+                return None
+            return np.lib.format.read_array(f, allow_pickle=False)
+    except (OSError, ValueError):
+        return None
+
+
+def _write_cache(cache_path: str, key: np.ndarray, data: np.ndarray) -> None:
+    """Writes the cache atomically; does nothing if the folder is not writable."""
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(
+            dir=os.path.dirname(cache_path) or ".", suffix=".cache.tmp"
+        )
+        with os.fdopen(fd, "wb") as f:
+            np.save(f, key, allow_pickle=False)
+            np.save(f, data, allow_pickle=False)
+        os.replace(tmp, cache_path)
+        tmp = None
+    except OSError:
+        pass  # the cache is only an optimisation
+    finally:
+        if tmp is not None:
+            os.unlink(tmp)
 
 
 def _is_float(token: str) -> bool:
@@ -108,10 +161,17 @@ class RealWindowDataset(torch.utils.data.IterableDataset):
         demote_prob: float = 0.2,
         seed: int | None = None,
         tail: bool = False,
+        weight_power: float = 1.0,
     ):
         """``tail=True`` samples windows from the last ``1 - train_fraction``
         of each series instead of the first ``train_fraction`` -- a held-out
-        validation stream that never overlaps the training windows."""
+        validation stream that never overlaps the training windows.
+
+        Sources are drawn with probability proportional to
+        ``points ** weight_power``. The default 1.0 weights every point
+        equally and keeps recorded training runs reproducible; 0.5 is meant
+        for the mixed large corpus, where 862-series traffic would otherwise
+        drown out the 7-series ETT sets."""
         super().__init__()
         if not sources:
             raise ValueError("At least one real source is required.")
@@ -125,8 +185,8 @@ class RealWindowDataset(torch.utils.data.IterableDataset):
         self.calendar = calendar
         self.demote_prob = demote_prob
         self.seed = seed
-        # Sample sources proportionally to their usable length.
         weights = np.asarray([s.num_steps * len(s.values) for s in sources], float)
+        weights = weights**weight_power
         self.source_probs = weights / weights.sum()
 
     def _sample(self, rng: np.random.Generator) -> dict[str, torch.Tensor]:
