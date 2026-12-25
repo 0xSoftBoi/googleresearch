@@ -10,8 +10,9 @@ Lago et al. (2021) EPF benchmark: hourly day-ahead prices plus two exogenous
 series per market that are *day-ahead forecasts published before the price
 auction* (load, and wind / solar / generation forecasts). That makes them
 genuinely known-ahead covariates for a 24-step horizon starting at midnight,
-which is exactly what ``--future-covariates`` assumes. (Requires
-``pyarrow`` and ``huggingface_hub``; both come with the ``chronos`` extra.)
+which is exactly what ``--future-covariates`` assumes. (Requires ``pandas``
+and ``huggingface_hub``, which come with the ``chronos`` extra, and
+``pyarrow``, which does not: add the ``test`` or ``polymarket`` extra.)
 
 Each market becomes ``<market>.csv`` with columns
 ``timestamp, price, load_fc, gen_fc``. ``fr`` is skipped by default: it

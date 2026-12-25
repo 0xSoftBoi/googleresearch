@@ -200,12 +200,16 @@ known before the forecast origin (calendar, published day-ahead forecasts,
 planned promotions). Every other model is scored univariately on the same
 windows. `"ablate_covariates": true` adds a `<model>-nocov` row (the same
 model without covariates) for each covariate-capable model, and
-`<model>-nocov` is accepted as a `models` entry or as the `reference`, so
-"do the covariates help?" is a paired test. The CLI equivalent:
+`<model>-nocov` is accepted as a `models` entry or as the `reference`. Every
+non-reference row is tested against the one `reference`, and all of them form
+one Holm family, so each `-nocov` row that `ablate_covariates` adds is one
+more comparison and can raise every other row's `p_adjusted`. Ablation rows
+are not tested against their own model: to ask "do the covariates help?" as a
+paired test, make `<model>-nocov` the reference. On the CLI:
 
 ```bash
 timesfm3 backtest sales.csv --targets sales --future-covariates promo,holiday \
-  --context 256 -H 24 --models starter-small --ablate-covariates
+  --context 256 -H 24 --models starter-small --reference starter-small-nocov
 ```
 
 ### `POST /v1/volatility`
@@ -240,8 +244,8 @@ with `Retry-After` and is not charged.
 
 **Billable unit: forecast points** — one series × one horizon step. A
 forecast charges `targets × horizon`; a backtest `series × windows × horizon
-× models`; anomaly scoring one point per scored observation; volatility one
-per horizon step.
+× models`, counting each `-nocov` row as a model; anomaly scoring one point
+per scored observation; volatility one per horizon step.
 
 ### `GET /v1/models`, `GET /healthz`, `GET /metrics`, `GET /v1/sample`
 
@@ -336,12 +340,14 @@ ETTh2 panel (same command as the table above, plus
 **With covariates the gap widens.** On the EPF day-ahead electricity-price
 panels (DE, NP, BE, PJM; published load and generation forecasts as
 known-future covariates; 364 daily origins per market, horizon 24), the
-covariates improve Chronos-2 by 12–40% MAE and the starter by only 4–9%
+covariates improve Chronos-2 by 11–40% MAE and the starter by only 4–9%
 (all significant). Chronos-2 with covariates reaches 44–64% of the starter's
 MAE, and Chronos-2 *without* covariates still beats the starter *with* them
 ([`docs/VERIFICATION.md`](VERIFICATION.md) §18, which also notes that EPF is
 in Chronos-2's published evaluation set). Reproduce on your own known-ahead
-features with `timesfm3 backtest ... --future-covariates COLS --ablate-covariates`.
+features with `timesfm3 backtest ... --future-covariates COLS --models
+starter-small --reference starter-small-nocov` (one run per model; the same
+form works for `chronos-2`).
 
 If that holds on your data, serve Chronos -- that is what the backtest is
 for. ETTh2 is held out for the original Chronos models, but whether it was

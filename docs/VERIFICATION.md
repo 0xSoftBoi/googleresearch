@@ -160,7 +160,6 @@ Container: 4 vCPU, CPU only, Python 3.13, torch 2.15.0, chronos-forecasting
 ```bash
 TIMESFM3_CHRONOS_MODELS="chronos-bolt-tiny=amazon/chronos-bolt-tiny,chronos-bolt-small=amazon/chronos-bolt-small,chronos-2=amazon/chronos-2" \
   timesfm3 backtest timesfm3/serving/static/sample.csv --context 256 --horizon 24 --windows 20
-python scripts/epf_covariate_panel.py                     # §18: EPF panels, then the §18 loop
 ```
 
 | model | params | mean MAE | ratio vs last-value [95% CI] | p (Holm) | win | verdict |
@@ -716,7 +715,7 @@ p < 0.001 except where shown:
 | PJM | 0.885 [0.845, 0.925], win 66% | 0.907 [0.888, 0.926] | 0.642 [0.605, 0.677] | 0.725 [0.683, 0.765] |
 
 Read plainly:
-- **Covariates help Chronos-2 in all four markets.** The gain is 12–40% MAE,
+- **Covariates help Chronos-2 in all four markets.** The gain is 11–40% MAE,
   all significant, and largest in DE, where load and renewables drive prices
   most.
 - They also help the starter, significantly, but by only 4–9%. Its gain is
@@ -738,7 +737,7 @@ and the training-data table (Table 6) lists no electricity-price dataset.
 The starter never saw EPF (`timesfm3/assets/README.md`). The report also
 uses EPF-DE as its covariate showcase (Figure 6), so this is a panel the
 model's authors chose to highlight. Read it as "Chronos-2's covariate input
-works through this adapter and is worth 12–40% here", not as a neutral
+works through this adapter and is worth 11–40% here", not as a neutral
 benchmark draw.
 
 Wall time: about 80–120 s per market for the five-model run with ablation.
