@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — larger real corpora, opt-in
+
+- `bash data/download.sh --large` also
+  fetches electricity (321 series), traffic (862) and solar (137), ~56 MB
+  compressed and ~411 MB unpacked, and exits non-zero naming any download that
+  failed; the source repository states no licence.
+  `load_csv_dataset(cache=True)` keeps the parsed array in `<path>.cache`,
+  invalidated when the source file's size or modification time changes.
+  `RealWindowDataset(weight_power=...)` tempers source sampling by
+  points^power (0.5 is meant for the mixed corpus). `scripts/train_starter.py
+  --large-corpus` combines the three (31.9M points). All defaults are
+  unchanged, and no model has been retrained on the larger corpus with this
+  code.
+
 ## Unreleased — Chronos-2 covariates
 
 - `ChronosAdapter` passes covariates through when the wrapped pipeline is a
