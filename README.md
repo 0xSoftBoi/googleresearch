@@ -13,6 +13,9 @@ trained on public benchmark data) so it works out of the box on CPU.
 > **Benchmark:** [A 1994 formula still beats time-series foundation models at
 > volatility](docs/launch/volatility-benchmark.md). Two attempts, pre-registered,
 > losing rows published.
+>
+> **Leaving Amazon Forecast?** [A self-hosted alternative, a tested CSV
+> migration, and what we do not support](docs/launch/amazon-forecast-alternative.md).
 
 ```bash
 pip install "timesfm3[serve] @ git+https://github.com/0xSoftBoi/googleresearch"
