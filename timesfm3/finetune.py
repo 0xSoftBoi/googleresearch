@@ -7,7 +7,8 @@ learning rate on windows from the first ``train_fraction`` of the customer
 panel, validate on windows from the held-out tail, package the result --
 and then run the *same walk-forward backtest the service exposes* on that
 tail so the report says whether fine-tuning beat the base model and the
-classical baselines on data neither has seen.
+classical baselines there. Fine-tuning never trains on that tail, but it does
+pick its best step on it, which flatters the tuned model slightly.
 """
 
 from __future__ import annotations
