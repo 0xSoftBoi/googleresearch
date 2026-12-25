@@ -40,6 +40,11 @@ def test_client_roundtrip(client, seasonal):
     assert raw["forecasts"][0]["quantiles"] is None
     bt = client.backtest([seasonal], context=64, horizon=8, windows=4, models=["ewma"])
     assert {s["model"] for s in bt["scores"]} == {"ewma", "last-value"}
+    cov = np.sin(np.arange(len(seasonal)) / 7.0)
+    bt = client.backtest([seasonal], context=64, horizon=8, windows=4, models=["tiny"],
+                         future_covariates=[cov], ablate_covariates=True)
+    used = {s["model"]: s["used_covariates"] for s in bt["scores"]}
+    assert used == {"tiny": True, "tiny-nocov": False, "last-value": False}
     vol = client.volatility(prices=np.exp(np.cumsum(np.random.default_rng(0).normal(0, 0.01, 300))))
     assert vol["n_returns"] == 299
 
