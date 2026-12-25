@@ -17,16 +17,18 @@
  */
 
 const ROLE_TARGET = 0n, ROLE_PAST = 1n, ROLE_FUTURE = 2n;
+const MAX_FLOAT32 = (2 - 2 ** -23) * 2 ** 127;
 
 /**
- * SeriesScale.fit without detrending: {center, scale} from the finite values
- * of `context`. A constant context (standard deviation at most 16 epsilon of
- * its largest magnitude) gets the unit 1 + |mean|, which the model's own floor
- * turns into narrow bands around the level.
+ * SeriesScale.fit without detrending: {center, scale, noise} from the finite
+ * values of `context`. A constant context (standard deviation at most 16
+ * epsilon of its largest magnitude) gets the unit 1 + |mean|, which the model's
+ * own floor turns into narrow bands around the level; values within `noise` of
+ * the center, the whole context included, are then to be read as the center.
  */
 export function fitScale(context) {
   const x = context.filter(Number.isFinite);
-  if (!x.length) return { center: 0, scale: 1 };
+  if (!x.length) return { center: 0, scale: 1, noise: 0 };
   const ref = x[x.length - 1];
   let largest = 0, peak = 0;
   for (const v of x) { largest = Math.max(largest, Math.abs(v)); peak = Math.max(peak, Math.abs(v - ref)); }
@@ -35,7 +37,9 @@ export function fitScale(context) {
   for (const v of x) mean += (v - ref) / unit / x.length;
   for (const v of x) variance += ((v - ref) / unit - mean) ** 2 / x.length;
   const center = ref + peak * mean, std = Math.sqrt(variance) * peak;
-  return { center, scale: std <= 16 * Number.EPSILON * largest ? 1 + Math.abs(center) : std };
+  const eps = 16 * Number.EPSILON * largest;
+  if (std > eps) return { center, scale: std, noise: 0 };
+  return { center, scale: 1 + Math.abs(center), noise: x.reduce((m, v) => Math.max(m, Math.abs(v - center)), eps) };
 }
 
 export class TimesFM3Browser {
@@ -79,7 +83,8 @@ export class TimesFM3Browser {
   async forecast({ targets, horizon, pastCovariates = [], futureCovariates = [], fixQuantileCrossing = true }) {
     if (!targets || !targets.length) throw new Error("At least one target series is required.");
     if (!(horizon > 0)) throw new Error("horizon must be positive.");
-    const toArr = (s) => Float64Array.from(s, (v) => (v === null || v === undefined ? NaN : Number(v)));
+    // Values beyond float32, the model's input type, count as missing.
+    const toArr = (s) => Float64Array.from(s, (v) => (v === null || v === undefined || Math.abs(v) > MAX_FLOAT32 ? NaN : Number(v)));
     const evolving = [...targets, ...pastCovariates].map(toArr);
     const known = futureCovariates.map(toArr);
     const context = evolving[0].length;
@@ -88,7 +93,7 @@ export class TimesFM3Browser {
 
     // Statistics come from the context only, once; rolling chunks reuse them.
     const fit = (s) => fitScale(s.subarray(Math.max(0, context - this.maxContext), context));
-    const apply = (s, m) => s.map((v) => (v - m.center) / m.scale);
+    const apply = (s, m) => s.map((v) => (Math.abs(v - m.center) <= m.noise ? 0 : (v - m.center) / m.scale));
     const scales = evolving.map(fit);
     const knownScaled = known.map((s) => apply(s, fit(s)));
 

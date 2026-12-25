@@ -28,6 +28,16 @@ def as_float_array(series) -> np.ndarray:
     return x if x.dtype.kind == "f" else np.asarray(series, dtype=np.float64)
 
 
+def mask_unrepresentable(x: np.ndarray) -> np.ndarray:
+    """NaN for values beyond float32, which the network could not take as input.
+
+    Left in, one such value (a corrupt reading, a 1.79e308 sentinel) would set
+    the scale and flatten every other step.
+    """
+    huge = np.abs(x) > float(np.finfo(np.float32).max)
+    return np.where(huge, np.nan, x) if huge.any() else x
+
+
 def interpolate_gaps(x: np.ndarray) -> np.ndarray:
     """Fills non-finite runs that have an observation on both sides, linearly.
 
@@ -44,11 +54,15 @@ def interpolate_gaps(x: np.ndarray) -> np.ndarray:
 
 @dataclasses.dataclass(frozen=True)
 class SeriesScale:
-    """``z = (x - center - slope * t) / scale``, t = 0 at the last context step."""
+    """``z = (x - center - slope * t) / scale``, t = 0 at the last context step.
+
+    Values within ``noise`` of the line map to exactly 0.
+    """
 
     center: float = 0.0
     scale: float = 1.0
     slope: float = 0.0
+    noise: float = 0.0
 
     @classmethod
     def fit(cls, context: np.ndarray, detrend: bool = False) -> "SeriesScale":
@@ -61,7 +75,10 @@ class SeriesScale:
         deviation of at most ``NOISE_ULPS * eps * max|x|``, with eps that of
         the input's own float type: what remains at that size is rounding
         error, not signal. For float64 that is 3.6e-15 of the level, for
-        float32 1.9e-6.
+        float32 1.9e-6. Values that close to the mean, and in any case the
+        whole context, are snapped to it, so the network gets exact zeros
+        rather than amplified rounding error; a covariate's real jump over the
+        horizon is kept.
 
         With ``detrend``, the least-squares line is removed as well if the
         residual's standard deviation is below ``DETREND_THRESHOLD`` of the
@@ -81,7 +98,8 @@ class SeriesScale:
         mean, std = float(u.mean()), float(u.std())
         if std * peak <= noise:
             center = ref + peak * mean
-            return cls(center=center, scale=1.0 + abs(center))
+            noise = max(noise, float(np.abs(x - center).max()))
+            return cls(center=center, scale=1.0 + abs(center), noise=noise)
         if detrend and len(x) > 2:
             t = (np.flatnonzero(seen) - (len(context) - 1)).astype(np.float64)
             dt = t - t.mean()
@@ -91,11 +109,12 @@ class SeriesScale:
                 # On an exact line the residual is rounding error; keep the
                 # series' own spread as the unit, so the bands stay a small
                 # fraction of it.
-                unit = residual if residual * peak > noise else std
+                exact = residual * peak <= noise
                 return cls(
                     center=ref + peak * (mean - slope * float(t.mean())),
-                    scale=peak * unit,
+                    scale=peak * (std if exact else residual),
                     slope=peak * slope,
+                    noise=noise if exact else 0.0,
                 )
         return cls(center=ref + peak * mean, scale=peak * std)
 
@@ -104,7 +123,10 @@ class SeriesScale:
 
     def apply(self, x: np.ndarray, first: int) -> np.ndarray:
         """Scales ``x``, whose first value sits at step ``first``."""
-        return (x.astype(np.float64) - self._line(first, len(x))) / self.scale
+        dev = x.astype(np.float64) - self._line(first, len(x))
+        if self.noise:
+            dev[np.abs(dev) <= self.noise] = 0.0
+        return dev / self.scale
 
     def invert(self, z: np.ndarray, first: int) -> np.ndarray:
         """Maps (H,) or (H, Q) scaled values back to original units."""

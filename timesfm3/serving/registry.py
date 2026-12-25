@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import glob
+import inspect
 import os
 from collections.abc import Sequence
 
@@ -129,9 +130,23 @@ class ModelEntry:
         future_covariates: Sequence[np.ndarray] = (),
         **options: bool,
     ) -> ForecastResult:
-        """``options`` are the switches of :meth:`TimesFM3Forecaster.forecast`."""
-        if options and self.kind != "timesfm3":
-            raise ValueError(f"{', '.join(options)}: only for TimesFM-3 models, not {self.name}.")
+        """``options`` are the switches of :meth:`TimesFM3Forecaster.forecast`.
+
+        A switch that is on and that the model behind this entry does not take
+        is a ValueError; one that is off is not passed on.
+        """
+        options = {k: v for k, v in options.items() if v}
+        if options:
+            takes = (
+                inspect.signature(self._forecaster.forecast).parameters  # type: ignore[attr-defined]
+                if self._forecaster is not None else {}
+            )
+            if not any(p.kind is p.VAR_KEYWORD for p in takes.values()):
+                unknown = [k for k in options if k not in takes]
+                if unknown:
+                    raise ValueError(
+                        f"{', '.join(unknown)}: only for TimesFM-3 models, not {self.name}."
+                    )
         if self._forecaster is not None:
             return self._forecaster.forecast(  # type: ignore[attr-defined]
                 targets=[as_float_array(t) for t in targets],
@@ -243,7 +258,10 @@ class ModelRegistry:
         (see :mod:`timesfm3.serving.adapters`) — the contract is the same
         either way, so a competitor's checkpoint is a thin adapter, not a fork
         of the serving stack. ``kind`` is metadata only (reported by
-        ``GET /v1/models``); it does not change dispatch.
+        ``GET /v1/models``); it does not change dispatch. The switches of
+        :meth:`TimesFM3Forecaster.forecast` (``detrend``, ...) reach any
+        forecaster whose ``forecast`` accepts them; for others, turning one on
+        is a ValueError.
         """
         params = sum(p.numel() for p in forecaster.model.parameters())
         entry = ModelEntry(

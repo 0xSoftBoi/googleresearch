@@ -25,7 +25,7 @@ from .embedding import (
     ROLE_TARGET,
 )
 from .model import TimesFM3Model, build_model
-from .scaling import SeriesScale, as_float_array, interpolate_gaps
+from .scaling import SeriesScale, as_float_array, interpolate_gaps, mask_unrepresentable
 
 
 @dataclasses.dataclass
@@ -108,8 +108,9 @@ class TimesFM3Forecaster:
         Args:
             targets: one or more 1-D arrays of length `context`; all series
                 must share the same context length and be time-aligned.
-                NaN values (in any input series) are treated as missing
-                observations and masked from the model.
+                NaN values (in any input series), and values too large for
+                float32, are treated as missing observations and masked from
+                the model.
             horizon: number of future steps to forecast. Horizons beyond the
                 single-pass maximum are decoded in rolling chunks (the
                 released architecture has no maximum).
@@ -162,7 +163,7 @@ class TimesFM3Forecaster:
 
         num_targets = len(targets)
         series = [
-            as_float_array(s)
+            mask_unrepresentable(as_float_array(s))
             for s in [*targets, *past_covariates, *future_covariates]
         ]
         window = slice(max(0, context - cfg.max_context_len), context)

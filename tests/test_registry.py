@@ -6,6 +6,7 @@ import torch
 
 from timesfm3 import TimesFM3Config, TimesFM3Model
 from timesfm3.checkpoint import package_checkpoint
+from timesfm3.scaling import SeriesScale
 from timesfm3.serving.registry import CLASSICAL, ModelRegistry, empirical_quantiles
 
 
@@ -141,6 +142,38 @@ def test_scaling_leaves_ordinary_and_constant_series_alone(tiny_forecaster, seas
         r = tiny_forecaster.forecast([x], 24)
         np.testing.assert_allclose(r.point, point, rtol=0, atol=atol)
         np.testing.assert_allclose(r.quantiles, np.sort(quantiles, axis=-1), rtol=0, atol=atol)
+
+
+def test_noisy_constant_reaches_the_network_as_a_constant(tiny_forecaster):
+    rng = np.random.default_rng(0)
+    for dtype in (np.float64, np.float32):
+        x = (7.0 * (1 + np.finfo(dtype).eps * rng.integers(-2, 3, 200))).astype(dtype)
+        x[50] = 7.0 * (1 + 40 * np.finfo(dtype).eps)  # past 16 eps, still a constant context
+        assert len(np.unique(x)) > 2
+        m = SeriesScale.fit(x)
+        assert not m.apply(x, -199).any()
+        assert m.apply(np.array([7.0, 7.5]), 1).tolist() == [0, pytest.approx(0.5 / 8, rel=1e-4)]
+
+
+def test_values_beyond_float32_count_as_missing(tiny_forecaster, seasonal):
+    bad, gap = seasonal.copy(), seasonal.copy()
+    bad[[50, 60]], gap[[50, 60]] = (1.79e308, -1e39), np.nan
+    np.testing.assert_array_equal(
+        tiny_forecaster.forecast([bad], 24).quantiles, tiny_forecaster.forecast([gap], 24).quantiles
+    )
+
+
+def test_options_and_foreign_forecasters(tiny_forecaster, seasonal):
+    class Foreign:
+        model = tiny_forecaster.model
+
+        def forecast(self, targets, horizon, past_covariates=(), future_covariates=()):
+            return tiny_forecaster.forecast(targets, horizon)
+
+    entry = ModelRegistry().add_forecaster("foreign", Foreign())
+    assert entry.forecast([seasonal], 4, detrend=False).point.shape == (1, 4)
+    with pytest.raises(ValueError, match="detrend: only for TimesFM-3 models, not foreign"):
+        entry.forecast([seasonal], 4, detrend=True, symmetric=False)
 
 
 def test_forecast_options(tiny_forecaster, registry, panel, seasonal):

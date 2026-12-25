@@ -311,7 +311,7 @@ export async function runBacktest(forecastFn, series, context, horizon, models, 
 
 /* ---------- anomaly scoring (timesfm3/anomaly.py) ---------- */
 
-export async function detectAnomalies(forecastFn, values, context = 96, block = 24, threshold = 2.0) {
+export async function detectAnomalies(forecastFn, values, context = 96, block = 24, threshold = 2.0, minBand = 0) {
   const x = values.map((v) => (v === null || v === undefined ? NaN : v)), n = x.length;
   if (context < 8) throw new Error("context must be at least 8 steps.");
   if (n < context + 1) throw new Error(`Series has ${n} steps; need more than the context of ${context}.`);
@@ -322,7 +322,7 @@ export async function detectAnomalies(forecastFn, values, context = 96, block = 
     if (ctx.filter(Number.isFinite).length < 2) { origin += h; continue; }
     const r = await forecastFn(ctx, h); // {point:[h], quantiles:[h][Q]}
     for (let j = 0; j < h; j++) {
-      const q = r.quantiles[j], med = q[4], lo = q[0], hi = q[8], obs = x[origin + j];
+      const q = r.quantiles[j], med = q[4], lo = Math.min(q[0], med - minBand), hi = Math.max(q[8], med + minBand), obs = x[origin + j];
       expected[origin + j] = med; lower[origin + j] = lo; upper[origin + j] = hi;
       if (Number.isFinite(obs)) scores[origin + j] = obs >= med ? (obs - med) / Math.max(hi - med, 1e-12) : (med - obs) / Math.max(med - lo, 1e-12);
     }

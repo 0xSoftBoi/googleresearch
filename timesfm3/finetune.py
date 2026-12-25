@@ -7,13 +7,15 @@ learning rate on windows from the first ``train_fraction`` of the customer
 panel, validate on windows from the held-out tail, package the result --
 and then run the *same walk-forward backtest the service exposes* on that
 tail so the report says whether fine-tuning beat the base model and the
-classical baselines on data neither has seen.
+classical baselines there. Fine-tuning never trains on that tail, but it does
+pick its best step on it, which flatters the tuned model slightly.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import os
+import random
 import time
 
 import numpy as np
@@ -22,6 +24,7 @@ from .checkpoint import load_checkpoint, package_checkpoint
 from .configuration import TimesFM3Config
 from .data.real import MixedCorpus, RealSource, RealWindowDataset
 from .data.synthetic import SyntheticMultivariateCorpus
+from .scaling import SeriesScale, mask_unrepresentable
 from .train import train
 
 
@@ -55,8 +58,18 @@ def finetune(
     verbose: bool = True,
     scratch: str | None = None,
 ) -> FinetuneReport:
-    """``values`` is (num_series, num_steps); NaN marks missing observations."""
-    values = np.asarray(values, dtype=np.float32)
+    """``values`` is (num_series, num_steps); NaN marks missing observations.
+
+    Training sees each series scaled to zero mean and unit variance in float64,
+    as the forecaster does, so the units of ``values`` do not matter. The
+    statistics are one pair per series, from the training region only: the
+    held-out tail never touches them, and :class:`RealWindowDataset`, which
+    casts to float32 and is shared with pre-training, stays as it is. The
+    forecaster fits them per context instead. The network's own normalizer
+    removes the difference, except in windows that vary by less than about
+    1e-3 of the series' overall spread.
+    """
+    values = mask_unrepresentable(np.asarray(values, dtype=np.float64))
     if values.ndim != 2 or values.shape[1] < 2:
         raise ValueError("values must be (num_series, num_steps).")
     state = load_checkpoint(base_checkpoint)
@@ -69,7 +82,9 @@ def finetune(
             f"steps so both the training and held-out regions hold one "
             f"{window}-step window; got {n}."
         )
-    source = RealSource(name=name, values=values, periods=tuple(periods))
+    split = int(n * train_fraction)
+    scaled = np.stack([SeriesScale.fit(row[:split]).apply(row, 1 - split) for row in values])
+    source = RealSource(name=name, values=scaled.astype(np.float32), periods=tuple(periods))
     real = RealWindowDataset(
         cfg, [source], context_patches=context_patches, horizon_patches=horizon_patches,
         train_fraction=train_fraction, calendar=bool(periods), seed=seed,
@@ -86,6 +101,7 @@ def finetune(
     )
     scratch = scratch or output + ".train.pt"
     history: list = []
+    random.seed(seed)  # train() draws each step's horizon length from this
     t0 = time.time()
     train(
         cfg, steps=steps, batch_size=batch_size, peak_lr=lr,
@@ -133,7 +149,7 @@ def finetune(
         reg.add_checkpoint(output, name=name, device=device)
         context = context_patches * cfg.patch_len
         horizon = horizon_patches * cfg.patch_len
-        tail = [row[int(n * train_fraction):].astype(np.float64) for row in values]
+        tail = [row[split:] for row in values]
         try:
             evaluation = run_backtest(
                 reg, tail, context, horizon, ["base", name, "ewma", "ar4", "last-value"],
