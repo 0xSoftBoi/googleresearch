@@ -269,8 +269,10 @@ steps forecast); a demo panel for the dashboard.
 `small` TimesFM-3 config (≈5.2 M parameters) pre-trained by
 `scripts/train_starter.py` on ETTh1, ETTm1, ETTm2 and daily exchange rates
 mixed 70/30 with the synthetic corpus, with calendar covariates and role
-randomization. ETTh2 was never seen; the dashboard's sample data is the
-ETTh2 tail, so what you see there is a genuine zero-shot forecast.
+randomization. The dashboard's sample data is the tail of ETTh2, on dates no
+training window reached. It is **not** a dataset the model never saw: ETTm2 is
+the same telemetry at 15-minute steps, and its first 80% was in the corpus
+([`VERIFICATION.md`](VERIFICATION.md) §21).
 
 Measured on ETTh2 (7 series, context 256, horizon 24, 20 non-overlapping
 windows per series, MAE ratio vs last-value; `timesfm3 backtest`):

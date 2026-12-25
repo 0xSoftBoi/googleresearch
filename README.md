@@ -190,23 +190,28 @@ with synthetic data, using three tricks from `timesfm3/data/real.py`:
 - **role randomization** — real channels randomly demoted to past-only
   covariates.
 
-It then evaluates a claim the synthetic demos cannot make: **zero-shot on a
-held-out dataset** (ETTh2 is never seen in any form), with a calendar-
-covariate ablation and a quantile-calibration analysis. Results from the
+It then evaluates on dates the model never saw, with a calendar-covariate
+ablation and a quantile-calibration analysis. Results from the
 executed notebook (5.2M params, 25 min on CPU, scaled MAE):
 
 | Evaluation | model | last-value | seasonal-naive |
 |---|---|---|---|
 | ETTh1, in-domain, held-out time, + calendar | **0.66** | 1.10 | 0.73 |
 | ETTh1, in-domain, held-out time, no calendar | 0.81 | 1.10 | 0.73 |
-| ETTh2, **zero-shot dataset**, + calendar | **0.76** | 1.06 | 0.92 |
-| ETTh2, **zero-shot dataset**, no calendar | 0.87 | 1.06 | 0.92 |
+| ETTh2, held-out time*, + calendar | **0.76** | 1.06 | 0.92 |
+| ETTh2, held-out time*, no calendar | 0.87 | 1.06 | 0.92 |
 
-Unlike the synthetic-only checkpoint, the real-corpus model **beats
-seasonal-naive zero-shot on a dataset it has never seen**; calendar
+\* Earlier versions called ETTh2 a dataset the model had never seen. That was
+wrong: every fourth ETTm2 row is the ETTh2 row, and the training corpus holds
+the first 80% of ETTm2. The ETTh2 windows here come from the last 20%, so they
+are unseen dates of known series, not a zero-shot dataset
+([`docs/VERIFICATION.md`](docs/VERIFICATION.md) §21).
+
+Unlike the synthetic-only checkpoint, the real-corpus model beats
+seasonal-naive on both; calendar
 covariates through the known-future pathway contribute a further ~13%,
 and the 9 quantiles are calibrated to a mean absolute coverage gap of
-0.064 zero-shot.
+0.064 on ETTh2.
 
 ## Hedge-fund applications (real market data)
 

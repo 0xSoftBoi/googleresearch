@@ -27,6 +27,38 @@
   significant; Chronos-2 with covariates is at 0.44–0.64× the starter's MAE,
   and Chronos-2 without covariates still beats the starter with them.
 
+## Unreleased — forecasts follow a change of units; forecast options (ledger §20)
+
+- **Fix.** The network's scale floor, `1e-3 * (1 + |mean|)`, is absolute, so
+  series in tiny units or with small moves on a large level were flattened: on
+  the bundled ETTh2 tail the starter's MAE went from 2.183 to 2.674 at ×1e-4 or
+  +10,000 and to 8.53 at ×1e-5 or +100,000, with bands covering 95–100%.
+  `TimesFM3Forecaster.forecast` now scales every series, covariates included, to
+  zero mean and unit variance in float64 first (new `timesfm3/scaling.py`;
+  statistics from the visible context only, fitted once for all rolling chunks)
+  and maps the forecast back: 2.183 in every one of those units. The service and
+  the CLI no longer cut input to float32 before that step, and the browser port
+  does the same. Ordinary-scale forecasts move by at most 2.3e-6 of the series'
+  standard deviation, constant series keep their narrow bands, and training is
+  unchanged. Results are now float64. Series whose standard deviation is under
+  0.1% of `1 + |mean|` get different, narrower bands than before.
+- **Options**, off by default: `detrend`, `symmetric`, `nonnegative` and
+  `interpolate` on `TimesFM3Forecaster.forecast` and as `timesfm3 forecast`
+  flags. Detrending cut MAE on synthetic trends (0.543 to 0.283 at 24 steps) and
+  raised it on random walks (3.606 to 3.750).
+  `scripts/eval_forecaster_options.py` measures all four.
+- **Docs.** `ARCHITECTURE.md`, `README.md`, `docs/PRODUCT.md` and docstrings
+  corrected against Google's released code: the base config shares its layer
+  count, width and heads but not its layers (330.7 M parameters against our
+  334.1 M), its point forecast is the median, and its context limit is 15,360
+  steps. "Known deviations" now lists all the differences we know of. Two errors
+  about this repo are fixed too: the point loss is Huber, not MSE, and the
+  starter decodes 256 steps per pass, not 128.
+- **Erratum (ledger §21).** ETTh2 is ETTm2 at hourly steps, and the starter
+  trained on the first 80% of ETTm2. Its ETTh2 results are on unseen dates, not
+  on a dataset it never saw. The figures stand; the "never seen" and "zero-shot"
+  wording is gone from the docs and the landing page.
+
 ## 0.9.1 — stop the model research, launch the benchmark
 
 - **Look-ahead fix (ledger §17).** `realized_variance` floored zero-return

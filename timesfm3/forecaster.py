@@ -211,6 +211,7 @@ class TimesFM3Forecaster:
             quantile_levels=cfg.quantiles,
         )
 
+    @torch.no_grad()
     def _forecast_chunk(
         self,
         evolving: list[np.ndarray],
