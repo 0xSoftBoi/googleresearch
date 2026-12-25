@@ -134,6 +134,11 @@ researcher", "risk", "volatility" at firms with 10–200 staff. Send 5 a day.
 The offer is the design-partner deal already on the landing page: Cloud Team
 free for three months in exchange for a case study.
 
+When someone sends series, `scripts/partner_report.py` produces the promised
+table as one self-contained HTML page. See
+[`launch/partner-report.md`](launch/partner-report.md) for the command, what to
+send and what not to claim.
+
 ## What to measure (check every evening)
 
 | signal | where | "this is working" by day 14 |
