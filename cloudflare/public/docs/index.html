@@ -3,13 +3,14 @@
 <body><main>
 <p><a href="/">← home</a> · <a href="/app">dashboard</a> · <a href="https://github.com/0xSoftBoi/googleresearch/blob/main/docs/PRODUCT.md">full product guide</a></p>
 <h1>API on the free edge</h1>
-<p>This deployment runs entirely on Cloudflare's free tier. The classical forecasters answer at the edge in JavaScript; the TimesFM-3 model runs <em>in your browser</em> at <a href="/app">/app</a> (nothing is uploaded). The self-hosted service (<code>docker compose up</code>) exposes the same endpoints with the neural model server-side, API keys, metering, volatility forecasts and OpenAPI docs.</p>
+<p>This deployment runs entirely on Cloudflare's free tier. The classical forecasters answer at the edge in JavaScript; the TimesFM-3 model runs <em>in your browser</em> at <a href="/app">/app</a> (nothing is uploaded). The self-hosted service (<code>docker compose up</code>) exposes the same endpoints with the neural model server-side, API keys, metering and OpenAPI docs.</p>
 <table><tr><th>endpoint</th><th>here (free edge)</th><th>self-hosted</th></tr>
 <tr><td><code>GET /healthz</code>, <code>GET /v1/models</code>, <code>GET /v1/sample</code></td><td>yes</td><td>yes</td></tr>
 <tr><td><code>POST /v1/forecast</code></td><td>classical models (≤32 series, ≤4096 context, ≤512 horizon)</td><td>all models, covariates</td></tr>
 <tr><td><code>POST /v1/backtest</code></td><td>classical models (≤4 series, ≤10 windows; the dashboard at /app runs any size locally)</td><td>all models</td></tr>
 <tr><td><code>POST /v1/anomalies</code></td><td>classical models (≤4 series)</td><td>all models</td></tr>
-<tr><td><code>POST /v1/volatility</code>, <code>GET /v1/usage</code>, API keys</td><td class="muted">self-hosted only</td><td>yes</td></tr></table>
+<tr><td><code>POST /v1/volatility</code></td><td>RiskMetrics + HAR, same math and response as self-hosted</td><td>yes</td></tr>
+<tr><td><code>GET /v1/usage</code>, API keys</td><td class="muted">self-hosted only</td><td>yes</td></tr></table>
 <h2>Forecast</h2>
 <pre><code>curl -s -X POST /v1/forecast -H 'content-type: application/json' \
   -d '{"targets":[{"name":"sales","values":[12,15,14,18,21,19,24,27,25,30,33,31]}],
@@ -23,6 +24,10 @@
 <pre><code>curl -s -X POST /v1/anomalies -H 'content-type: application/json' \
   -d '{"series":[{"name":"cpu","values":[...]}],"model":"ewma","context":96,"block":24,"threshold":2}'</code></pre>
 <p>Each point is scored against the forecast made before it was seen; <code>score = 1</code> is the q10/q90 band edge, so 2 is roughly 2.6σ for a Gaussian band.</p>
+<h2>Volatility</h2>
+<pre><code>curl -s -X POST /v1/volatility -H 'content-type: application/json' \
+  -d '{"returns":[0.004,-0.011,...],"horizon":5,"vol_target":0.10,"max_leverage":3}'</code></pre>
+<p>Daily log <code>returns</code> (or <code>prices</code>), at least 60 of them (ideally 500+); <code>horizon</code> 1–252 days. Returns <code>realized_vol_annualized</code> (trailing 21 days) and, per model (<code>riskmetrics</code>: λ = 0.94, held flat; <code>har</code>: Corsi HAR-RV fit on up to the last 756 days, iterated), the daily <code>variance_path</code>, <code>mean_variance</code>, <code>annualized_vol</code> and the Moreira–Muir <code>weight</code> = <code>vol_target</code> / forecast vol, capped at <code>max_leverage</code>.</p>
 <h2>Limits</h2>
 <p>30 requests per minute per IP. Requests over the size limits above return <code>413</code>; asking the edge for the TimesFM-3 model returns <code>400</code> pointing at <a href="/app">/app</a>. Errors are <code>{"detail": "..."}</code>.</p>
 </main></body></html>
