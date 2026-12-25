@@ -14,7 +14,14 @@ data/download.sh --large`` fetches, and draws sources by points^0.5.
 The result is packaged as a half-precision checkpoint with provenance
 metadata so it is small enough to ship inside the repository / image.
 
+``--architecture released`` trains the opt-in layout that follows Google's
+released model instead (:mod:`timesfm3.released`), at about the same size and
+within ``--max-minutes`` on a CPU.  Its recipe is :func:`train_released_starter`;
+the default recipe and the bundled checkpoint are unaffected.  Score the result
+with ``scripts/compare_starters.py``.
+
 Run:  python scripts/train_starter.py [--steps 6000] [--out models/starter-small.pt]
+      python scripts/train_starter.py --architecture released
 """
 
 from __future__ import annotations
@@ -34,7 +41,71 @@ from timesfm3.data import (
     SyntheticMultivariateCorpus,
     load_csv_dataset,
 )
+from timesfm3.data.holdout import RESERVED, training_conflicts
+from timesfm3.released_train import train_released
 from timesfm3.train import train
+
+
+def train_released_starter(args: argparse.Namespace, sources: list) -> None:
+    """Trains and packages the released-style starter.
+
+    Differences from the default recipe, all our own choices:
+
+    - The holdout is declared before the first step and stored in the
+      checkpoint. ETTm2 is dropped because it is ETTh2 sampled every 15
+      minutes, so training on it would train on ETTh2.
+    - The real share is 50% rather than 70%: without ETTm2 only about half
+      of the real points are left.
+    - Validation windows come from the last 20% of each training series,
+      which training never touches, not from the training region.
+    - Windows are 20 patches (up to 8 masked) instead of 10 (up to 2).
+    """
+    dropped = training_conflicts(s.name for s in sources)
+    sources = [s for s in sources if s.name not in dropped]
+    print(f"holdout, fixed before training: {', '.join(RESERVED)}; dropped from corpus: {dropped}")
+    context_patches, horizon_patches = 12, 8
+    cfg = getattr(TimesFM3Config, f"released_{args.config}")()
+    shape = dict(context_patches=context_patches, horizon_patches=horizon_patches)
+    history: list = []
+    t0 = time.time()
+    train_released(
+        cfg, steps=args.steps, batch_size=args.batch_size, **shape,
+        dataset=MixedCorpus(
+            RealWindowDataset(cfg, sources, seed=11, **shape),
+            SyntheticMultivariateCorpus(cfg, seed=12, **shape),
+            primary_prob=0.5, seed=13,
+        ),
+        val_dataset=RealWindowDataset(cfg, sources, seed=987_654, tail=True, **shape),
+        val_batches=8, val_every=500, log_every=100, checkpoint_path=args.scratch,
+        history=history, max_minutes=args.max_minutes,
+    )
+    minutes = (time.time() - t0) / 60
+    best_val = min(h["val_loss"] for h in history if "val_loss" in h)
+    print(f"wall time: {minutes:.1f} min, best val loss {best_val:.4f}")
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    package_checkpoint(
+        args.scratch, args.out,
+        meta={
+            "name": f"released-{args.config}",
+            "description": (
+                f"Released-style TimesFM-3 layout, {args.config} size, pre-trained on "
+                f"{'/'.join(s.name for s in sources)} (50%) + synthetic corpus (50%). "
+                "The layout follows Google's released code; the training objective is ours."
+            ),
+            "training_steps": history[-1]["step"],
+            "batch_size": args.batch_size,
+            **shape,
+            "best_val_loss": float(best_val),
+            "val_loss_definition": (
+                "pinball loss of stitched horizon forecasts in units of the visible std, "
+                "last 20% of each training series; not comparable with starter-small"
+            ),
+            "train_minutes": float(minutes),
+            "corpus": [s.name for s in sources],
+            "holdout": list(RESERVED),
+        },
+    )
+    print(f"packaged checkpoint -> {args.out}")
 
 
 def main() -> None:
@@ -43,12 +114,21 @@ def main() -> None:
     parser.add_argument("--config", choices=["tiny", "small"], default="small")
     parser.add_argument("--steps", type=int, default=6000)
     parser.add_argument("--batch-size", type=int, default=16)
-    parser.add_argument("--out", default="timesfm3/assets/starter-small.pt")
+    parser.add_argument("--architecture", choices=["alternating", "released"],
+                        default="alternating")
+    parser.add_argument("--max-minutes", type=float, default=55.0,
+                        help="released only: lower --steps to fit this wall time (0: no limit)")
+    parser.add_argument("--out", help="default: timesfm3/assets/starter-small.pt, or "
+                                      "models/released-<config>.pt for --architecture released")
     parser.add_argument("--scratch", default="starter_train.pt",
                         help="where the full-precision best checkpoint is written")
     parser.add_argument("--large-corpus", action="store_true",
                         help="add electricity, traffic and solar (needs data/download.sh --large)")
     args = parser.parse_args()
+    released = args.architecture == "released"
+    if args.out is None:
+        args.out = (f"models/released-{args.config}.pt" if released
+                    else "timesfm3/assets/starter-small.pt")
 
     np.random.seed(0)
     torch.manual_seed(0)
@@ -80,6 +160,10 @@ def main() -> None:
         weight_power = 0.5
     total = sum(s.values.size for s in sources)
     print(f"training corpus: {total / 1e6:.2f}M real points across {len(sources)} datasets")
+    if released:
+        args.max_minutes = args.max_minutes or None
+        train_released_starter(args, sources)
+        return
 
     cfg = getattr(TimesFM3Config, args.config)()
     real = RealWindowDataset(

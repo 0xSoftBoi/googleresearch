@@ -4,7 +4,9 @@ Handles per-series scaling in float64 (:mod:`timesfm3.scaling`),
 patch-multiple padding, per-role tensor assembly, quantile-crossing repair,
 and horizons longer than the model's single-pass maximum by rolling the
 contiguous-patch-masked decode forward (the model's own point forecasts become
-context for the next chunk).
+context for the next chunk). Checkpoints with the "released" architecture
+decode any horizon in one pass and return the median as the point forecast, as
+Google's forecaster does.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from .embedding import (
     ROLE_PAST_COVARIATE,
     ROLE_TARGET,
 )
-from .model import TimesFM3Model
+from .model import TimesFM3Model, build_model
 from .scaling import SeriesScale, as_float_array, interpolate_gaps, mask_unrepresentable
 
 
@@ -53,7 +55,7 @@ class TimesFM3Forecaster:
         device: str | torch.device | None = None,
     ):
         self.config = config or TimesFM3Config.base()
-        self.model = model or TimesFM3Model(self.config)
+        self.model = model or build_model(self.config)
         self.device = torch.device(
             device
             if device is not None
@@ -75,7 +77,7 @@ class TimesFM3Forecaster:
 
         state = load_checkpoint(path)
         config: TimesFM3Config = state["config"]
-        model = TimesFM3Model(config)
+        model = build_model(config)
         model.load_state_dict(state["model"])
         forecaster = cls(config=config, model=model, device=device)
         forecaster.meta = state["meta"]
@@ -110,7 +112,8 @@ class TimesFM3Forecaster:
                 float32, are treated as missing observations and masked from
                 the model.
             horizon: number of future steps to forecast. Horizons beyond the
-                single-pass maximum are decoded in rolling chunks.
+                single-pass maximum are decoded in rolling chunks (the
+                released architecture has no maximum).
             past_covariates: optional 1-D arrays of length `context`.
             future_covariates: optional 1-D arrays of length
                 `context + horizon` — their future values are known and stay
@@ -177,8 +180,10 @@ class TimesFM3Forecaster:
         point_chunks: list[np.ndarray] = []
         quantile_chunks: list[np.ndarray] = []
         produced = 0
+        released = cfg.architecture == "released"
+        single_pass = horizon if released else cfg.max_horizon_len
         while produced < horizon:
-            chunk = min(horizon - produced, cfg.max_horizon_len)
+            chunk = min(horizon - produced, single_pass)
             seen = [s[: context + produced + chunk] for s in known]
             point, quantiles = self._forecast_chunk(evolving, num_targets, seen, chunk)
             if fix_quantile_crossing:
@@ -198,6 +203,8 @@ class TimesFM3Forecaster:
 
         point = np.concatenate(point_chunks, axis=1)
         quantiles = np.concatenate(quantile_chunks, axis=1)
+        if released:
+            point = quantiles[..., self.model.median].copy()
         point = np.stack([m.invert(p, 1) for m, p in zip(scales, point)])
         quantiles = np.stack([m.invert(q, 1) for m, q in zip(scales, quantiles)])
         if nonnegative:

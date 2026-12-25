@@ -1,14 +1,20 @@
 import os
+import runpy
 
 import numpy as np
 import pytest
 import torch
 
-from timesfm3 import TimesFM3Config, TimesFM3Forecaster, TimesFM3Model
+from timesfm3 import TimesFM3Config, TimesFM3Forecaster, TimesFM3Model, build_model
 from timesfm3.checkpoint import package_checkpoint
 from timesfm3.cli import main
 from timesfm3.data.real import RealSource, RealWindowDataset, load_csv_dataset
 from timesfm3.finetune import finetune
+from timesfm3.released_train import LABEL_CLIP, released_loss
+from timesfm3.train import train
+
+
+COMPARE = os.path.join(os.path.dirname(__file__), "..", "scripts", "compare_starters.py")
 
 
 @pytest.fixture(scope="module")
@@ -19,7 +25,9 @@ def base_ckpt(tmp_path_factory):
     raw = d / "raw.pt"
     torch.save({"config": cfg, "model": TimesFM3Model(cfg).state_dict()}, raw)
     packed = d / "base.pt"
-    package_checkpoint(str(raw), str(packed), meta={"name": "tiny-base"})
+    package_checkpoint(str(raw), str(packed), meta={
+        "name": "tiny-base", "corpus": ["ETTh1"], "holdout": ["italy-day-ahead"],
+    })
     return str(packed)
 
 
@@ -80,6 +88,15 @@ def test_finetune_writes_package_and_evaluates(base_ckpt, panel, tmp_path):
     f = TimesFM3Forecaster.from_checkpoint(str(out), device="cpu")
     assert f.meta["name"] == "ft" and f.meta["base_checkpoint"] == base_ckpt
     assert f.meta["finetune_series"] == 2
+    assert f.meta["corpus"] == ["ETTh1", "fine-tuning data: ft"]
+    assert "holdout" not in f.meta and f.meta["base_holdout"] == ["italy-day-ahead"]
+    check = runpy.run_path(COMPARE)["check_provenance"]
+    clean = {"corpus": ["ETTh1"], "holdout": ["italy-day-ahead"]}
+    check("candidate", clean)
+    # Also refused: fine-tuned files written before the metadata was corrected.
+    for meta in (f.meta, {**clean, "base_checkpoint": base_ckpt}):
+        with pytest.raises(SystemExit, match="fine-tuned"):
+            check("candidate", meta)
     ev = rep.evaluation
     assert "error" not in ev
     assert {s["model"] for s in ev["scores"]} == {"base", "ft", "ewma", "ar4", "last-value"}
@@ -146,3 +163,63 @@ def test_anomalies_cli(tmp_path, capsys):
     import json
     j = json.loads(capsys.readouterr().out)
     assert j["series"][0]["name"] == "x" and any(a["index"] == 150 for a in j["series"][0]["anomalies"])
+
+
+def test_released_training_lowers_the_loss_and_finetunes(panel, tmp_path):
+    cfg = TimesFM3Config.released_tiny()
+    src = RealSource("p", panel.astype(np.float32), periods=(24,))
+    shape = dict(context_patches=4, horizon_patches=2)
+    raw = tmp_path / "raw.pt"
+    history: list = []
+    torch.manual_seed(0)
+    train(  # train() hands released configs to train_released()
+        cfg, steps=60, batch_size=8, peak_lr=1e-3, warmup_steps=5, device="cpu",
+        dataset=RealWindowDataset(cfg, [src], strides=(1,), seed=1, **shape),
+        val_dataset=RealWindowDataset(cfg, [src], strides=(1,), seed=2, tail=True, **shape),
+        val_every=1_000, val_batches=2, log_every=10, checkpoint_path=str(raw),
+        history=history, verbose=False, **shape,
+    )
+    losses = [h["train_loss"] for h in history if "train_loss" in h]
+    assert losses[-1] < 0.8 * losses[0]
+
+    base, out = tmp_path / "base.pt", tmp_path / "ft.pt"
+    package_checkpoint(str(raw), str(base), meta={"name": "released-tiny"})
+    rep = finetune(panel, str(base), str(out), name="ft", steps=3, batch_size=4,
+                   context_patches=2, horizon_patches=1, eval_windows=2, device="cpu",
+                   verbose=False)
+    assert np.isfinite(rep.best_val_loss) and "error" not in rep.evaluation
+
+    flat_tail = panel.copy()
+    flat_tail[:, int(1200 * 0.8):] = 7.0  # nothing to validate on: refuse before training
+    never = tmp_path / "never.pt"
+    with pytest.raises(ValueError, match="nothing was trained"):
+        finetune(flat_tail, str(base), str(never), steps=3, context_patches=2,
+                 horizon_patches=1, device="cpu", verbose=False)
+    assert not never.exists()
+
+
+def test_released_loss_is_bounded_on_flat_histories():
+    """The windows that dominated the starter's validation loss: constant, then not."""
+    cfg = TimesFM3Config.released_tiny()
+    torch.manual_seed(0)
+    model = build_model(cfg)
+    values = torch.zeros(1, 3, 192)
+    values[0, 0, 96:] = 30.0 * torch.sin(torch.arange(96.0))  # flat for three patches
+    values[0, 1] = torch.sin(torch.arange(192.0))
+    values[0, 2] = 1.0 + 1e-3 * torch.sin(torch.arange(192.0))
+    values[0, 2, 160:] = 500.0  # nearly flat, then a jump of 700,000 std
+    observed = torch.ones(1, 3, 192, dtype=torch.bool)
+    roles = torch.zeros(1, 3, dtype=torch.int64)
+    tokens = model.forecast_tokens(values, observed, roles, 2)
+    assert tokens.flat[0].tolist() == [[True] * 3 + [False] * 3, [False] * 6, [False] * 6]
+    loss = released_loss(cfg, tokens, values, observed, roles, 2)
+    loss.backward()
+    assert 0 < loss.item() < LABEL_CLIP
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+
+
+def test_holdout_blocks_resampled_copies():
+    from timesfm3.data.holdout import HOLDOUT_NAME, training_conflicts
+
+    assert training_conflicts(["ETTh1", "ETTm1", "ETTm2", "exchange"]) == ["ETTm2"]
+    assert training_conflicts(["ETTh1", "ETTm2"], [HOLDOUT_NAME]) == []

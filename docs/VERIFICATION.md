@@ -958,6 +958,52 @@ trained on, not on an unseen dataset. The comparison with Chronos on the same
 panel (§9) was therefore tilted towards the starter, which lost it anyway. The
 stored notebook and the checkpoint's `meta` still carry the old wording.
 
+## 22. Released-style model against the bundled starter (measured 2026-12-25)
+
+**Result: no gain.** On the primary endpoint the two are tied. A week ahead the
+new model is worse. It stays opt-in and no checkpoint ships.
+
+**Training.** `python scripts/train_starter.py --architecture released`, 4 vCPU,
+torch 2.16.0, Python 3.12: 4.9M parameters, 5,993 steps in 68.5 minutes, best
+validation loss 0.2463 at step 5,993. The machine was shared with other work, so the time
+is an upper bound. Corpus: ETTh1, ETTm1 and exchange rates (50%) plus synthetic
+data (50%). One run, one seed, no tuning. Checkpoint SHA-256
+`d59be624d3d92897b14666bbcf3cc1b5f9cab3ea4de02e2102dd457ca69bc700`.
+
+**Test.** `scripts/compare_starters.py`, run once, on Italian day-ahead prices
+(NORD, SUD, SICI; the zones of §19), which neither model trained on. The holdout
+and primary endpoint were committed before training. The weekly origins for the
+168-hour row were set during training, before anything was scored. Losses are
+scaled per zone and averaged; intervals resample 14-day blocks.
+
+| Task | Metric | Released-style | Starter | Ratio [95% CI] | p | Verdict |
+|---|---|---|---|---|---|---|
+| **24 h (primary)** | pinball | 0.594 | 0.589 | 1.009 [0.980, 1.041] | 0.49 | no difference |
+| 24 h | MAE | 1.502 | 1.479 | 1.015 [0.986, 1.049] | 0.26 | no difference |
+| 24 h + covariates | pinball | 0.547 | 0.538 | 1.016 [0.993, 1.040] | 0.13 | no difference |
+| 24 h + covariates | MAE | 1.371 | 1.334 | 1.027 [1.001, 1.054] | 0.023 | worse |
+| 168 h, 52 weekly origins | pinball | 0.722 | 0.688 | 1.050 [1.013, 1.093] | – | interval only |
+| 168 h, 52 weekly origins | MAE | 1.831 | 1.713 | 1.068 [1.026, 1.118] | – | interval only |
+
+The p-values are not corrected for the four tests; only the primary one decides.
+
+**A day ahead, both models lose to a rule of thumb.** Repeating yesterday's prices has a
+24-hour MAE of 1.277, against 1.479 for the starter and 1.502 for the new model,
+and still 1.334 for the starter with covariates. At 168 hours it is 1.823, behind
+the starter and level with the new model. Do not use either for day-ahead
+prices. Last value: 1.717 and 1.945.
+
+**What this does not show.** Whether the layout is worse in general. The new
+model trained on different data (no ETTm2, more synthetic data) with a different,
+home-made objective, so this compares two recipes, not two layouts. The 168-hour
+task needs 22 patches and training windows held 20. One dataset, one seed.
+
+```bash
+bash data/download.sh
+python scripts/train_starter.py --architecture released
+python scripts/compare_starters.py models/released-small.pt --out results/new.json
+```
+
 ---
 
 ## How to re-run this audit

@@ -161,3 +161,92 @@ Data:
   (`timesfm3/data/real.py`: ETT, exchange rates) and a 5.2M-parameter starter
   trained on both, which does not stand in for the released model's zero-shot
   quality.
+
+## Two architectures
+
+**Use the default.** Trained at the same size, the released layout has not beaten
+the bundled starter (`docs/VERIFICATION.md` §22).
+
+`TimesFM3Config.architecture` selects the network. `"alternating"` is the
+default and what the bundled starter uses. `"released"` follows Google's
+released inference code (`google-research/timesfm`, `src/timesfm3/torch`).
+Both have the same inputs and outputs, so `TimesFM3Forecaster`, `finetune`, the
+registry and the service work with either. A checkpoint's config records which
+one it is; older checkpoints have no such field and mean `"alternating"`.
+
+| | `alternating` (default) | `released` |
+|---|---|---|
+| Layer | one attention, axes alternate | temporal, then variate attention, then one FFN |
+| Attention | dot product, 1/sqrt(d) | normalized queries and keys, learned scale per dimension |
+| Norms | before each block | before and after each block |
+| Embedding | two networks, role and mask embeddings | one network, a "hidden" flag per value |
+| Lookahead | 1 patch, known-future series only | 2 patches, zeroed and flagged for all other series |
+| A token forecasts | its own 32 steps | the next 64 steps, overlaps cross-faded |
+| Output | point + 9 quantiles | 9 quantiles; the point is the median |
+| Normalization | once, from the whole context | per patch from patches 0..i, then refined with the model's own medians over the horizon |
+| Long horizons | rolls forward in chunks | one pass |
+
+### What is Google's and what is ours
+
+**Published or readable in the released code:** everything in the right-hand
+column above, the 32-step input and 64-step output patches, the nine quantile
+levels, rotary positions on the time axis only, ReLU feed-forward blocks without
+biases, hiding leading empty patches from attention, and the base dimensions.
+`TimesFM3Config.released_base()` reproduces the released parameter count.
+
+**Outside the network:** detrending, symmetric averaging, the positivity clamp
+and gap interpolation are options of `TimesFM3Forecaster.forecast` for either
+architecture, off by default. Loading Google's weights is not supported.
+
+**Our guesses, because Google has published no training objective, schedule,
+data mix or report:**
+
+- the loss: pinball, at every visible patch and over the masked horizon, the two
+  averaged; past-only covariates at half weight; known-future covariates never
+  scored, because their lookahead shows the answer;
+- one masked block per window with a random length, a random context length, and
+  random gaps;
+- not scoring tokens whose own history is flat or shorter than a patch, and
+  clipping actuals at ten standard deviations. Both keep flat windows from
+  dominating. Neither biases the forecast inside the bound: the first depends on
+  the past only, and quantiles commute with clipping;
+- no gradient through the refined statistics;
+- the scale of a flat history (Google substitutes 1.0, which depends on the
+  units), the input clip and the small output initialization;
+- the optimizer, learning rate, corpus and the `small` dimensions.
+
+### Why no token sees what it forecasts
+
+Token *i* of a target or past-only series forecasts patches *i+1* and *i+2*. Its
+input holds patch *i*, with the lookahead slots zeroed. It is normalized with
+sums over patches 0..*i*. Temporal attention reads tokens 0..*i*, and variate
+attention reads tokens at the same *i*, for which the same holds. The mask of
+leading empty patches is cumulative. Over the horizon, statistics absorb the
+model's medians, never actual values. Known-future covariates are the exception
+by definition. A test rewrites the future from each patch on and requires every
+earlier token to stay put.
+
+### Train and compare
+
+    bash data/download.sh
+    python scripts/train_starter.py --architecture released
+    python scripts/compare_starters.py models/released-small.pt --out results/released-vs-starter.json
+
+The checkpoint is chosen on the last 20% of each training series. Validation
+losses are not comparable between the two architectures. The holdout is Italian
+day-ahead electricity prices (NORD, SUD, SICI), named in
+`timesfm3/data/holdout.py` before training and written to the checkpoint's
+metadata when it is packaged afterwards. The primary endpoint is the 24-hour
+pinball loss; the rest is secondary, and the 168-hour result is an interval
+without a verdict. Do not select models on it. A fine-tuned checkpoint is
+refused, because its metadata cannot rule out that it saw the holdout.
+
+`released_small` accepts 32 context patches (1,024 steps), but this recipe
+trains on windows of at most 20 patches (640 steps), context and horizon
+together. Anything longer relies on extrapolation, including the 168-hour
+comparison (16 context + 6 horizon patches).
+
+ETTm2 is left out of its training data because it holds ETTh2
+(`docs/VERIFICATION.md` §21).
+
+Not supported for `released` yet: ONNX export and the browser port.

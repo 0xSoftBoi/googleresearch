@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased — opt-in released-style architecture
+
+- `TimesFM3Config(architecture="released")`, with presets `released_small()`
+  (~4.9M parameters), `released_tiny()` and `released_base()`: a second model,
+  `timesfm3/released.py`, that follows how Google's released TimesFM-3 code
+  works. Each layer has temporal attention, cross-variate attention and one
+  feed-forward block, with QK-norm, a learned per-dimension query scale and
+  norms before and after each block. One embedding covers all series, with a
+  two-patch lookahead. Tokens forecast the next 64 steps, which are stitched.
+  Normalization runs causally patch by patch and is refined over the horizon.
+  Any horizon decodes in one pass, and the point forecast is the median. The
+  base preset has exactly the released parameter count. It is our own code;
+  Google's weights are not included and cannot be loaded.
+- The default is unchanged. Existing checkpoints, the bundled starter included,
+  load the original model; a test pins the starter's forecasts.
+- `timesfm3/released_train.py`: pinball loss at every visible patch and over
+  the masked horizon, varied horizon and context lengths, random gaps, and a
+  loss that flat windows cannot dominate. Google's training objective is
+  unpublished, so this part is our own design.
+- `python scripts/train_starter.py --architecture released` trains it on a CPU
+  within `--max-minutes`. `scripts/compare_starters.py` scores the result
+  against the bundled starter on Italian day-ahead prices, a holdout fixed in
+  `timesfm3/data/holdout.py` before training. Trained once and scored once: no difference from the
+  starter at 24 hours (pinball ratio 1.009 [0.980, 1.041]), worse at 168 hours
+  (1.050 [1.013, 1.093]), and both lose to repeating yesterday's prices at 24
+  hours (ledger §22). No checkpoint ships.
+- `timesfm3 finetune` adds its data to the checkpoint's `corpus` and keeps the
+  base model's `holdout` only as `base_holdout`; `compare_starters.py` refuses
+  fine-tuned checkpoints. `/v1/models` reports `max_horizon_single_pass: null`
+  for the new architecture.
+- `scripts/export_onnx.py` refuses the new architecture; the browser port only
+  runs the original one.
+
 ## Unreleased — larger real corpora, opt-in
 
 - `bash data/download.sh --large` also

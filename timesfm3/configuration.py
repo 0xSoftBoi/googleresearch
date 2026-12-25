@@ -39,6 +39,14 @@ class TimesFM3Config:
         max_horizon_patches: Maximum number of contiguous masked patches the
             model decodes in a single forward pass. The high-level
             forecaster extends beyond this by rolling the decode forward.
+            The "released" architecture never rolls: there this is only the
+            longest masked block its preset is trained on.
+        architecture: "alternating" (this repository's original model,
+            :class:`timesfm3.model.TimesFM3Model`) or "released" (the layout
+            of Google's released inference code,
+            :class:`timesfm3.released.ReleasedStyleModel`). Checkpoints
+            pickled before this field existed have no such attribute and
+            fall back to the class default, "alternating".
     """
 
     patch_len: int = 32
@@ -51,6 +59,7 @@ class TimesFM3Config:
     quantiles: tuple[float, ...] = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
     max_context_patches: int = 512
     max_horizon_patches: int = 8
+    architecture: str = "alternating"
 
     @property
     def num_quantiles(self) -> int:
@@ -101,4 +110,51 @@ class TimesFM3Config:
             ff_dim=512,
             max_context_patches=32,
             max_horizon_patches=4,
+        )
+
+    @classmethod
+    def released_base(cls) -> "TimesFM3Config":
+        """The released model's own dimensions (330,710,976 parameters).
+
+        From the ``config.json`` published with the weights: 20 layers, each
+        with both attentions, model and feed-forward width 1280, 16 heads.
+        Google's forecaster caps the context at 15,360 steps.
+        """
+        return cls(
+            ff_dim=1280,
+            lookahead_patches=2,
+            max_context_patches=480,
+            architecture="released",
+        )
+
+    @classmethod
+    def released_small(cls) -> "TimesFM3Config":
+        """The released layout at ~4.9M parameters, trainable on a CPU.
+
+        Seven layers rather than six keep it near the 5.2M of ``small``: a
+        layer here is lighter (10 d^2 weights against 12 d^2).
+        """
+        return cls(
+            model_dim=256,
+            num_layers=7,
+            num_heads=8,
+            ff_dim=256,
+            lookahead_patches=2,
+            max_context_patches=32,
+            max_horizon_patches=8,
+            architecture="released",
+        )
+
+    @classmethod
+    def released_tiny(cls) -> "TimesFM3Config":
+        """The released layout at test size."""
+        return cls(
+            model_dim=64,
+            num_layers=2,
+            num_heads=4,
+            ff_dim=64,
+            lookahead_patches=2,
+            max_context_patches=32,
+            max_horizon_patches=4,
+            architecture="released",
         )
